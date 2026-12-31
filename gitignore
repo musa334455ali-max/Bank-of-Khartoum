@@ -1,5 +1,4 @@
 __pycache__/
 *.pyc
 .env
-bok_cert.pem
-bok_key.pem
+*.pem
