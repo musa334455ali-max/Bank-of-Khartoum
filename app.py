@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding, deployable build (gunicorn/Render/Railway)
+# app.py — Bank of Khartoum onboarding, deployable to Render/Railway
 
 import base64, json, os, uuid, hashlib, io, subprocess, tempfile, shutil
 import requests, urllib3
@@ -151,7 +151,8 @@ def ping():
 
 @app.route("/healthz")
 def healthz():
-    return jsonify({"ok": True, "ts": int(__import__("time").time())})
+    import time
+    return jsonify({"ok": True, "ts": int(time.time())})
 
 
 @app.route("/register", methods=["POST"])
