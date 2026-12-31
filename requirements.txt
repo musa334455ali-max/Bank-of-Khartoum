@@ -4,3 +4,4 @@ pillow
 urllib3
 ecdsa
 gunicorn
+imageio-ffmpeg
