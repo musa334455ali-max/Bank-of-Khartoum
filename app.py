@@ -1,30 +1,7 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-ROOT="${HOME}/bok"
-STATIC="${ROOT}/static"
-PORT="${PORT:-5000}"
-
-echo "[*] root: ${ROOT}"
-echo "[*] port: ${PORT}"
-mkdir -p "${STATIC}"
-
-# ---------- requirements.txt ----------
-cat > "${ROOT}/requirements.txt" <<'REQEOF'
-flask>=3.0
-requests>=2.31
-urllib3>=2.0
-Pillow>=10.0
-pillow-heif>=0.16
-ecdsa>=0.18
-REQEOF
-
-# ---------- app.py ----------
-cat > "${ROOT}/app.py" <<'PYEOF'
 #!/usr/bin/env python3
 # lang: Python, file: app.py
 # target: Python 3.10+
-# build: pip install -r requirements.txt && python app.py  →  http://localhost:5000/ui
+# build: pip install -r requirements.txt && gunicorn --bind 0.0.0.0:$PORT app:app
 # *BOK 18443 + Regula FaceLiveness: register → OTP → KYC → liveness → face-match → result → create-account*
 from __future__ import annotations
 
@@ -56,7 +33,10 @@ try:
 except Exception:
     _HAS_ECDSA = False
 
-app = Flask(__name__, template_folder="templates")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+STATIC_DIR = os.path.join(BASE_DIR, "static")
+
+app = Flask(__name__, template_folder="templates", static_folder="static")
 app.secret_key = os.environ.get("SECRET_KEY", "bok-regula-2026")
 app.config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024
 app.config["JSON_AS_ASCII"] = False
@@ -174,7 +154,7 @@ def compress_image_b64(b64: str, max_side: int = 1280, q: int = 85) -> str:
         img = Image.open(io.BytesIO(raw))
         img.load()
     except Exception as e:
-        raise ValueError("صورة غير مدعومة/تالفة (HEIC/WebP؟): " + str(e))
+        raise ValueError("صورة غير مدعومة/تالفة: " + str(e))
     if img.mode != "RGB":
         img = img.convert("RGB")
     w, h = img.size
@@ -188,7 +168,6 @@ def compress_image_b64(b64: str, max_side: int = 1280, q: int = 85) -> str:
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=65, optimize=True)
         out = base64.b64encode(buf.getvalue()).decode("ascii")
-    log(f"compress: {len(b64)//1024}KB → {len(out)//1024}KB ({w}x{h}→{max_side})")
     return out
 
 
@@ -198,10 +177,13 @@ def compress_image_b64(b64: str, max_side: int = 1280, q: int = 85) -> str:
 @app.route("/")
 @app.route("/ui")
 def ui_page():
-    return send_from_directory(
-        os.path.join(os.path.dirname(os.path.abspath(__file__)), "static"),
-        "index.html"
-    )
+    path = os.path.join(STATIC_DIR, "index.html")
+    if not os.path.isfile(path):
+        return Response(
+            "static/index.html not found in repo. Add it alongside app.py.",
+            status=404, mimetype="text/plain"
+        )
+    return send_from_directory(STATIC_DIR, "index.html")
 
 
 @app.route("/ping")
@@ -211,8 +193,11 @@ def ping():
 
 @app.route("/healthz")
 def healthz():
-    return jsonify({"ok": True, "ts": int(time.time()),
-                    "heif": _HAS_HEIF, "ecdsa": _HAS_ECDSA})
+    return jsonify({
+        "ok": True, "ts": int(time.time()),
+        "heif": _HAS_HEIF, "ecdsa": _HAS_ECDSA,
+        "ui": os.path.isfile(os.path.join(STATIC_DIR, "index.html")),
+    })
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -244,13 +229,11 @@ def register():
     except Exception as e:
         return _err(502, "register", f"فشل التسجيل: {e}")
     if j.get("ResultMessage", {}).get("status") != "00":
-        return _err(400, "register", "فشل التسجيل",
-                    {"server": j.get("ResultMessage", {})})
+        return _err(400, "register", "فشل التسجيل", {"server": j.get("ResultMessage", {})})
     uid = j["ResultMessage"]["UserId"]
     session.update(user_id=uid, mobile=mobile, email=email)
     _SESSIONS[uid] = s
     get_client_key(uid)
-    log(f"register ok uid={uid}")
     return jsonify({"ok": True, "UserId": uid})
 
 
@@ -360,8 +343,7 @@ def kyc_passport_b64():
         except Exception:
             upload_attempts.append(f"shape[{i}] non-json: {r.text[:200]}"); continue
         if j.get("ResultMessage", {}).get("status") == "00":
-            upload_ok = True; upload_resp = j
-            log(f"upload ok shape[{i}]"); break
+            upload_ok = True; upload_resp = j; break
         upload_attempts.append(
             f"shape[{i}] status={j.get('ResultMessage', {}).get('status')} "
             f"msg={j.get('ResultMessage', {}).get('message', '')}"
@@ -390,7 +372,7 @@ def kyc_passport_b64():
         if j2.get("ResultMessage", {}).get("status") == "00":
             process_ok = True; process_resp = j2
             session["ocr"] = j2.get("ResultMessage", {}).get("result", {})
-            log(f"process ok shape[{i}]"); break
+            break
         process_attempts.append(
             f"shape[{i}] status={j2.get('ResultMessage', {}).get('status')} "
             f"msg={j2.get('ResultMessage', {}).get('message', '')}"
@@ -533,4 +515,12 @@ def face_match():
 def fetch_result():
     uid = session.get("user_id")
     if not uid:
-        return _err(40
+        return _err(400, "fetch-result", "لا توجد جلسة")
+    s = get_session(uid)
+    try:
+        r = s.post(UA_BASE + "fetch-result/", json={
+            "UserID": uid, "language": "Arabic",
+        }, timeout=30)
+        j = r.json()
+    except Exception as e:
+        return _err(502, "fetch-result"
