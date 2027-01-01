@@ -1,570 +1,180 @@
-#!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding with Regula FaceLiveness
+_INDEX_HTML = r"""<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BOK Flow — بنك الخرطوم</title>
+<style>
+:root{--g:#b4932f;--gd:#9a7c25;--gr:#4e9f3d;--bg:#fbfaf6;--tx:#2b2b2b;--mu:#7b7b7b;--bd:#e7e2d4;--rd:#c0392b;--fd:#fdfbf3}
+*{box-sizing:border-box}html,body{margin:0;padding:0;background:var(--bg);color:var(--tx);font-family:"Segoe UI",Tahoma,Arial,sans-serif;font-size:15px}
+body{display:flex;flex-direction:column;min-height:100vh;max-width:480px;margin:0 auto}
+.top{background:#fff;padding:10px 14px;display:flex;align-items:center;gap:10px;border-bottom:1px solid #eee}
+.logo{width:44px;height:44px;border-radius:50%;background:linear-gradient(135deg,#4e9f3d,#2f7c1f);color:#fff;font-weight:800;font-size:11px;display:flex;align-items:center;justify-content:center}
+.brand .a{font-size:15px;font-weight:700;color:#1f2d16}.brand .e{font-size:10.5px;color:#5c6b50}.brand .t{font-size:9.5px;color:#8a8a8a}
+.bar{height:4px;background:#eceae2}.bar>i{display:block;height:100%;background:var(--g);width:0%;transition:width .3s}
+.greet{padding:16px 18px 8px}.greet h1{margin:0 0 3px;font-size:15px;font-weight:700;color:#1f2d16}.greet p{margin:0;font-size:11.5px;color:var(--mu)}
+.step{padding:14px 18px 6px;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;gap:10px;align-items:flex-start}
+.dot{flex:0 0 30px;height:30px;border-radius:50%;background:#c9c2ae;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}
+.row.active .dot{background:#c9a227;box-shadow:0 0 0 3px rgba(201,162,39,.18)}
+.row.done .dot{background:var(--g)}
+.row .t{font-size:13.5px;font-weight:700}.row .s{font-size:11px;color:var(--mu)}
+.panel{margin:8px 14px 16px;background:#fff;border:1px solid var(--bd);border-radius:12px;padding:16px}
+.panel h2{font-size:15px;margin:0 0 10px;color:#1f2d16}
+.f{margin-bottom:12px}.f label{display:block;font-size:12.5px;font-weight:700;margin-bottom:4px}
+.f input,.f select{width:100%;padding:11px 12px;border:1px solid var(--bd);border-radius:4px;font-size:14.5px;background:var(--fd);direction:rtl;font-family:inherit}
+.f input:focus,.f select:focus{border-color:var(--g);background:#fff;outline:none}
+.btn{padding:10px 18px;border-radius:5px;border:none;font-size:13.5px;font-weight:700;cursor:pointer;font-family:inherit;min-width:100px}
+.bg{background:var(--g);color:#fff}.bg:hover{background:var(--gd)}
+.bgh{background:#fff;border:1px solid #dcd6c4;color:#6b6b6b}
+.bgr{background:var(--gr);color:#fff}
+.btns{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+.msg{padding:10px 12px;border-radius:6px;font-size:12.5px;margin:10px 0}
+.ok{background:#eaf5e7;color:#2f7c1f;border:1px solid #c9e2c1}
+.err{background:#fdecea;color:#a11;border:1px solid #f4c5c0}
+.info{background:#eaf2fb;color:#1d4f86;border:1px solid #c7dbf3}
+.warn{background:#fff8e5;color:#8a6d1f;border:1px solid #f3e2b3}
+.foot{margin-top:auto;background:var(--g);color:#fff;padding:10px 14px;font-size:11.5px;display:flex;justify-content:space-between}
+.otp{display:flex;gap:8px;justify-content:center;direction:ltr;margin:14px 0}
+.otp input{width:44px;height:52px;text-align:center;font-size:22px;font-weight:700;border:1px solid var(--bd);border-radius:6px;background:var(--fd);outline:none}
+.otp input:focus{border-color:var(--g);background:#fff}
+.load{position:fixed;inset:0;background:rgba(255,255,255,.92);display:none;align-items:center;justify-content:center;flex-direction:column;z-index:999}
+.load.on{display:flex}
+.load p{font-size:14px;color:#8a6d1f;font-weight:700}
+.radio-pair{display:flex;gap:20px;justify-content:flex-end;margin:10px 0}
+.radio-pair label{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:700;cursor:pointer}
+.radio-pair input{accent-color:var(--g);width:16px;height:16px}
+.us{padding:10px 0;border-bottom:1px solid #f1ede2}
+.us .q{font-size:13px;font-weight:600}
+.us .o{display:flex;gap:22px;margin-top:4px}
+.us .o label{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;cursor:pointer}
+.us .o input{accent-color:var(--g)}
+.cam{position:relative;background:#000;border-radius:12px;overflow:hidden;margin-top:10px}
+.cam video{width:100%;display:block}
+.cam .fr{position:absolute;inset:14px;border:3px solid #4e9f3d;border-radius:16px;pointer-events:none}
+.rec{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:58px;height:58px;border-radius:50%;border:3px solid #fff;background:rgba(200,50,50,.85);cursor:pointer}
+.drop{border:2px dashed #c9c2ae;border-radius:10px;padding:26px 14px;text-align:center;background:#fff;cursor:pointer}
+.drop .ic{width:44px;height:44px;margin:0 auto 8px;border-radius:10px;background:#eaf5e7;color:#3d8a2e;display:flex;align-items:center;justify-content:center;font-size:22px}
+</style>
+</head>
+<body>
+<div class="top"><div class="logo">بنكك</div><div class="brand"><div class="a">بنك الخرطوم</div><div class="e">Bank of Khartoum</div><div class="t">أكبر بنك في السودان</div></div></div>
+<div class="bar"><i id="topProgress"></i></div>
+<div class="greet"><h1>مرحبا بك في خدمة فتح الحسابات الالكترونية من بنك الخرطوم</h1><p>اتبع الخطوات الخمس لإكمال إنشاء الحساب</p></div>
+<div class="step" id="stepper">
+  <div class="row" data-step="1"><div class="dot">1</div><div><div class="t">تفاصيل أساسية</div><div class="s">أدخل كافة التفاصيل الخاصة بك</div></div></div>
+  <div class="row" data-step="2"><div class="dot">2</div><div><div class="t">OTP</div><div class="s">التحقق من الهاتف/البريد الإلكتروني</div></div></div>
+  <div class="row" data-step="3"><div class="dot">3</div><div><div class="t">تحميل إثبات الشخصية</div><div class="s">إثبات الشخصية</div></div></div>
+  <div class="row" data-step="4"><div class="dot">4</div><div><div class="t">فيديو مباشر</div><div class="s">التحقق من الوجه</div></div></div>
+  <div class="row" data-step="5"><div class="dot">5</div><div><div class="t">استمارة البنك</div><div class="s">أملأ بيانات الاستمارة المطلوبة</div></div></div>
+</div>
+<div class="panel" id="panel"></div>
+<div class="foot"><div>سياسة الخصوصية · سياسة الخصوصية</div><div>BOK 2024 ©</div></div>
+<div class="load" id="load"><p id="loadTxt">جارٍ التحميل...</p></div>
+<script>
+const S={step:1,user:{uid:null,mobile:'',email:''},kycMethod:'nid',nid:'',ocr:null,fvstatus:false,fvconfidence:null,liveness_ok:false,livenessTx:null,streams:null,recorder:null,otpTimer:null,otpSeconds:60,signatureFile:null,livenessBlob:null};
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const show=t=>{$('loadTxt').textContent=t||'جارٍ التحميل...';$('load').classList.add('on')};
+const hide=()=>$('load').classList.remove('on');
+function setProgress(){$('topProgress').style.width=((S.step-1)/4*100)+'%';document.querySelectorAll('#stepper .row').forEach(r=>{const s=+r.dataset.step;r.classList.toggle('active',s===S.step);r.classList.toggle('done',s<S.step);r.querySelector('.dot').textContent=s<S.step?'✓':String(s)})}
+function goPrev(){if(S.streams){S.streams.getTracks().forEach(t=>t.stop());S.streams=null}clearInterval(S.otpTimer);S.step=Math.max(1,S.step-1);render()}
 
-import base64
-import hashlib
-import io
-import json
-import os
-import shutil
-import subprocess
-import tempfile
-import time
+function renderStep1(){$('panel').innerHTML=`
+<h2>تفاصيل أساسية</h2>
+<div class="f"><label>* رقم الموبايل</label><input id="f_mobile" type="tel" value="${esc(S.user.mobile)}" placeholder="249116043930"></div>
+<div class="f"><label>* البريد الإلكتروني</label><input id="f_email" type="email" value="${esc(S.user.email)}" placeholder="name@gmail.com"></div>
+<div class="msg" id="m1"></div>
+<div class="btns"><button class="btn bg" onclick="doRegister()">التالي</button></div>`}
+async function doRegister(){const m=$('m1');m.className='msg';m.textContent='';const mobile=$('f_mobile').value.trim(),email=$('f_email').value.trim();if(!mobile||!email){m.className='msg err';m.textContent='املأ الحقول';return}show('جارٍ التسجيل...');try{const fd=new FormData();fd.append('mobile',mobile);fd.append('email',email);const r=await fetch('/register',{method:'POST',body:fd,credentials:'same-origin'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}if(!r.ok||!j?.ok){m.className='msg err';m.textContent=j?.error||t.slice(0,220);return}S.user={uid:j.UserId,mobile,email};S.step=2;render()}finally{hide()}}
 
-import requests
-import urllib3
-from flask import Flask, Response, jsonify, request, session
-from PIL import Image
+function renderStep2(){$('panel').innerHTML=`
+<h2>OTP</h2>
+<p style="font-size:12.5px;color:#7b7b7b">تم إرسال رمز التحقق OTP إلى البريد ورقم الموبايل.</p>
+<div class="otp" id="otpRow">${Array.from({length:6}).map((_,i)=>`<input type="text" inputmode="numeric" maxlength="1" data-i="${i}" value="0">`).join('')}</div>
+<div style="text-align:center;font-size:12px;color:#7b7b7b" id="otpTimer">إعادة إرسال الرمز السري (OTP) 59:59 ثواني متبقية</div>
+<div class="msg" id="m2"></div>
+<div class="btns"><button class="btn bgh" onclick="goPrev()">خطوة سابقة</button><button class="btn bg" onclick="doOtp()">التالي</button></div>`;
+const inputs=[...document.querySelectorAll('#otpRow input')];inputs.forEach((el,i)=>{el.addEventListener('input',()=>{el.value=el.value.replace(/\D/g,'').slice(0,1);if(el.value&&i<5)inputs[i+1].focus()});el.addEventListener('keydown',e=>{if(e.key==='Backspace'&&!el.value&&i>0)inputs[i-1].focus()})});
+S.otpSeconds=60;clearInterval(S.otpTimer);S.otpTimer=setInterval(()=>{S.otpSeconds=Math.max(0,S.otpSeconds-1);const mm=String(Math.floor(S.otpSeconds/60)).padStart(2,'0'),ss=String(S.otpSeconds%60).padStart(2,'0');const el=$('otpTimer');if(el)el.textContent=`إعادة إرسال الرمز السري (OTP) ${mm}:${ss} ثواني متبقية`},1000)}
+async function doOtp(){const m=$('m2');m.className='msg';m.textContent='';const code=[...document.querySelectorAll('#otpRow input')].map(i=>i.value||'').join('');if(code.length!==6||/\D/.test(code)){m.className='msg err';m.textContent='أدخل 6 أرقام';return}show('جارٍ التحقق...');try{const fd=new FormData();fd.append('otp',code);const r=await fetch('/otp',{method:'POST',body:fd,credentials:'same-origin'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}if(!r.ok||j?.ResultMessage?.status!=='00'){m.className='msg err';m.textContent=j?.error||t.slice(0,220);return}clearInterval(S.otpTimer);S.step=3;render()}finally{hide()}}
 
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+function renderStep3(){$('panel').innerHTML=`
+<h2>تحميل إثبات الشخصية</h2>
+<div class="radio-pair">
+  <label><input type="radio" name="kycType" value="nid" ${S.kycMethod==='nid'?'checked':''}> رقم الهوية الوطنية</label>
+  <label><input type="radio" name="kycType" value="passport" ${S.kycMethod==='passport'?'checked':''}> الجواز</label>
+</div>
+<div id="kycBody"></div>
+<div class="msg" id="m3"></div>
+<div class="btns"><button class="btn bgh" onclick="goPrev()">خطوة سابقة</button><button class="btn bg" onclick="doKyc()">التالي</button></div>`;
+document.querySelectorAll('input[name=kycType]').forEach(r=>r.addEventListener('change',()=>{S.kycMethod=r.value;renderKycBody()}));renderKycBody()}
+function renderKycBody(){const b=$('kycBody');if(S.kycMethod==='nid'){b.innerHTML=`<div class="f"><label>* رقم الهوية الوطنية</label><input id="f_nid" maxlength="11" inputmode="numeric" value="${esc(S.nid)}" placeholder="رقم الهوية الوطنية"></div>`}else{b.innerHTML=`<div class="f"><label>* صورة الجواز</label><input id="f_passport" type="file" accept="image/*"></div>`}}
+async function doKyc(){const m=$('m3');m.className='msg';m.textContent='';if(S.kycMethod==='nid'){const nid=$('f_nid').value.trim();if(!/^\d{11}$/.test(nid)){m.className='msg err';m.textContent='11 رقم مطلوب';return}S.nid=nid;show('جارٍ التحقق...');try{const fd=new FormData();fd.append('national_id',nid);const r=await fetch('/kyc',{method:'POST',body:fd,credentials:'same-origin'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}if(!r.ok||j?.ResultMessage?.status!=='00'){m.className='msg err';m.textContent=j?.error||t.slice(0,220);return}S.ocr=j?.ResultMessage?.result||{};S.step=4;render()}finally{hide()}return}const f=$('f_passport').files[0];if(!f){m.className='msg err';m.textContent='اختر صورة';return}show('جارٍ ضغط ورفع الصورة...');try{const b64=await fileToB64(f,1280,0.85);const fd=new FormData();fd.append('passport_b64',b64);const r=await fetch('/kyc-passport-b64',{method:'POST',body:fd,credentials:'same-origin'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}if(!(r.ok&&j?.ocr?.ResultMessage?.status==='00')){m.className='msg err';m.textContent=j?.error||t.slice(0,220);return}S.ocr=j?.ocr?.ResultMessage?.result||{};S.step=4;render()}finally{hide()}}
+function fileToB64(f,maxSide=1280,q=0.85){return new Promise((res,rej)=>{const img=new Image(),u=URL.createObjectURL(f);img.onload=()=>{URL.revokeObjectURL(u);let{width:w,height:h}=img;const sc=Math.min(1,maxSide/Math.max(w,h));const cw=Math.round(w*sc),ch=Math.round(h*sc);const cv=document.createElement('canvas');cv.width=cw;cv.height=ch;cv.getContext('2d').drawImage(img,0,0,cw,ch);res(cv.toDataURL('image/jpeg',q).split(',')[1])};img.onerror=()=>{URL.revokeObjectURL(u);rej(new Error('صورة غير مدعومة'))};img.src=u})}
 
-try:
-    from ecdsa import NIST256p, SigningKey
-    _HAS_ECDSA = True
-except Exception:
-    _HAS_ECDSA = False
+function renderStep4(){$('panel').innerHTML=`
+<h2>فيديو مباشر</h2>
+<div id="selfieIntro" style="text-align:center;padding:10px">
+  <h3 style="margin:0 0 10px">وقت السيلفي!</h3>
+  <p style="font-size:13px;font-weight:700;color:#5c5c5c">استعد</p>
+  <div style="text-align:right;max-width:240px;margin:10px auto;font-size:12.5px">
+    <div>✓ إضاءة جيدة</div><div>✓ لا زينات: نظارات/قناع/قبعة</div><div>✓ الكاميرا على مستوى العينين</div>
+  </div>
+  <button class="btn bg" style="width:100%" onclick="startLiveness()">لنبدأ</button>
+</div>
+<div id="camWrap" style="display:none">
+  <div class="cam"><video id="camPrev" autoplay muted playsinline></video><div class="fr"></div><div class="rec" id="recBtn" style="display:none" onclick="stopRec()"></div></div>
+  <div class="msg" id="m4"></div>
+  <div class="btns"><button class="btn bgh" onclick="goPrev()">خطوة سابقة</button><button class="btn bg" id="btnRec" style="display:none" onclick="startRec()">تسجيل</button></div>
+</div>`}
+async function startLiveness(){show('جارٍ بدء Liveness...');try{const r=await fetch('/liveness-start',{method:'POST',credentials:'same-origin'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}if(!r.ok||!j?.transactionId){$('selfieIntro').insertAdjacentHTML('beforeend',`<div class="msg err">${esc(j?.error||t.slice(0,200))}</div>`);return}S.livenessTx=j.transactionId;const st=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:720},height:{ideal:960}},audio:false});S.streams=st;$('camPrev').srcObject=st;await $('camPrev').play().catch(()=>{});$('selfieIntro').style.display='none';$('camWrap').style.display='block';$('btnRec').style.display='inline-flex'}catch(e){$('selfieIntro').insertAdjacentHTML('beforeend',`<div class="msg err">${esc(e.message)}</div>`)}finally{hide()}}
+function startRec(){if(!S.streams)return;$('btnRec').style.display='none';$('recBtn').style.display='block';const chunks=[];try{S.recorder=new MediaRecorder(S.streams,{mimeType:'video/webm;codecs=vp8',videoBitsPerSecond:800000})}catch(e){S.recorder=new MediaRecorder(S.streams)}S.recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};S.recorder.onstop=async()=>{const blob=new Blob(chunks,{type:'video/webm'});S.livenessBlob=blob;await uploadVideo(blob)};S.recorder.start();setTimeout(stopRec,6000)}
+function stopRec(){if(S.recorder?.state==='recording')S.recorder.stop()}
+async function uploadVideo(blob){show('جارٍ رفع الفيديو...');try{const r=await fetch('/liveness-video',{method:'POST',body:blob,headers:{'Content-Type':'application/octet-stream'},credentials:'same-origin'});const t=await r.text();let j=null;try{j=JSON.parse(t)}catch{}if(!r.ok){$('m4').className='msg err';$('m4').textContent=j?.error||t.slice(0,200);return}show('جارٍ تحليل Liveness...');await fetch('/liveness-result',{method:'POST',credentials:'same-origin'});show('جارٍ Face Match...');await fetch('/face-match',{method:'POST',credentials:'same-origin'});show('جارٍ جلب النتيجة...');const fr=await fetch('/fetch-result',{method:'POST',credentials:'same-origin'});const fj=await fr.json().catch(()=>({}));S.fvstatus=!!fj.fvstatus;S.fvconfidence=fj.fvconfidence??null;S.liveness_ok=!!fj.liveness_ok;if(fj.raw)S.ocr=fj.raw;if(!S.fvstatus){$('m4').className='msg err';$('m4').textContent=`التحقق من الوجه لم يُقبل (ثقة: ${S.fvconfidence??0})`;$('btnRec').style.display='inline-flex';return}if(S.streams)S.streams.getTracks().forEach(t=>t.stop());S.step=5;render()}finally{hide()}}
 
-app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "bok-2026-change-this-secret-key")
-app.config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024
-app.config["JSON_AS_ASCII"] = False
-app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "1") == "1"
-app.config["SESSION_COOKIE_HTTPONLY"] = True
-app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+function usQ(name,text){return `<div class="us"><div class="q">${esc(text)}</div><div class="o"><label><input type="radio" name="${name}" value="no" checked> لا</label><label><input type="radio" name="${name}" value="yes"> نعم</label></div></div>`}
+function renderStep5(){const o=S.ocr||{};const en1=o['SUDANPASSPORT - E_first_name']||'',en2=o['SUDANPASSPORT - E_second_name']||'',en3=o['SUDANPASSPORT - E_third_name']||'',en4=o['SUDANPASSPORT - E_last_name']||'';const doc=o['SUDANPASSPORT - Passport_Num']||o['SUDANPASSPORT - NID_Num']||'';const iss=o['SUDANPASSPORT - ISSUE_DATE']||'',exp=o['SUDANPASSPORT - Expiry_DATE']||'',poi=o['SUDANPASSPORT - POI']||'',nat=o['SUDANPASSPORT - Sudan']||'السودان';
+$('panel').innerHTML=`
+<h2>استمارة البنك</h2>
+<div class="f"><label>مطابقة الوجه: ${S.fvstatus?'100':(S.fvconfidence??0)}</label></div>
+<div class="f"><label>* نوع الحساب</label><input value="حساب توفير/ إدخاري" readonly></div>
+<div class="f"><label>* الفرع</label><input value="الرميلة" readonly></div>
+<div class="f"><label>* تاريخ الاصدار</label><input id="f_issue_date" value="${esc(iss)}" readonly></div>
+<div class="f"><label>* تاريخ انتهاء الصلاحية</label><input id="f_expiry_date" value="${esc(exp)}" readonly></div>
+<div class="f"><label>* رقم إثبات الهوية</label><input id="f_doc_number" value="${esc(doc)}" readonly></div>
+<div class="f"><label>* مكان الإصدار</label><input id="f_issue_place" value="${esc(poi)}" readonly></div>
+<div class="f"><label>* الاسم بالانجليزية</label><input id="f_en1" value="${esc(en1)}"></div>
+<div class="f"><input id="f_en2" value="${esc(en2)}" placeholder="الثاني"></div>
+<div class="f"><input id="f_en3" value="${esc(en3)}" placeholder="الثالث"></div>
+<div class="f"><input id="f_en4" value="${esc(en4)}" placeholder="الأخير"></div>
+<div class="f"><label>* بلد الاقامة</label><input id="f_nationality" value="${esc(nat)}"></div>
+<div class="f"><label>* المستوى التعليمي</label><select id="f_education"><option value="">قم بالاختيار</option><option>ثانوي</option><option>دبلوم</option><option>بكالريوس</option><option>ماجستير</option><option>دكتوراه</option></select></div>
+<div class="f"><label>* طبيعة العمل</label><select id="f_employment"><option value="">قم بالاختيار</option><option>موظف</option><option>عامل حر</option><option>تاجر</option><option>طالب</option><option>غير موظف</option></select></div>
+<div class="f"><label>* مصدر الدخل الاساسي</label><select id="f_income_source"><option value="">قم بالاختيار</option><option>الراتب</option><option>تجارة</option><option>تحويلات</option><option>زراعة</option><option>أخرى</option></select></div>
+<div class="f"><label>مصدر دخل إضافي</label><input id="f_additional_income" placeholder="أدخل مصدر دخل إضافي"></div>
+<div class="f"><label>* الدخل الشهري</label><input id="f_monthly_income" type="number" placeholder="أدخل الدخل الشهري"></div>
+${usQ('us_pol','هل تشغل حالياً أو أي وقت سابق أي منصب سياسي حي أو كنت البك أي مهام عامة في أي دولة؟')}
+${usQ('us_rel','هل لديك أقارب من الدرجة الأولى يشغلون منصباً سياسياً')}
+${usQ('us_cit','هل أنت مواطن أمريكي أو تحمل بطاقة إقامة دائمة؟')}
+${usQ('us_born','هل أنت مولود في الولايات المتحدة')}
+${usQ('us_address','هل لديك عنوان في الولايات المتحدة')}
+${usQ('us_phone','هل لديك رقم هاتف في الولايات المتحدة؟')}
+${usQ('us_transfer','هل أصدرت تعليمات لتحويل أموال إلى الولايات المتحدة')}
+${usQ('us_poa','هل لديك توكيل لشخص مقيم في الولايات المتحدة؟')}
+<div class="f"><label>التوقيع</label><div class="drop" onclick="$('f_sig').click()"><div class="ic">⬆</div><div>اسحب الملفات للتحميل</div><div style="font-size:11.5px;color:#7b7b7b;margin-top:6px">قم بالتوقيع 3 مرات على ورقة بيضاء</div><button type="button" class="btn bgr" style="margin-top:8px" onclick="event.stopPropagation();$('f_sig').click()">اختر الملف</button></div></div>
+<input id="f_sig" type="file" accept="image/*,application/pdf" style="display:none" onchange="onSig(event)">
+<div class="msg" id="m5"></div>
+<div class="btns" style="justify-content:space-between"><button class="btn bgh" onclick="goPrev()">خطوة سابقة</button><button class="btn bg" onclick="doCreate()">إرسال</button></div>`}
+function onSig(e){const f=e.target.files[0];if(f)S.signatureFile=f}
+async function doCreate(){const m=$('m5');m.className='msg';m.textContent='';if(!S.signatureFile){m.className='msg err';m.textContent='ارفع صورة التوقيع';return}show('جارٍ إرسال البيانات...');try{const fd=new FormData();const map={issue_date:'f_issue_date',expiry_date:'f_expiry_date',doc_number:'f_doc_number',issue_place:'f_issue_place',en1:'f_en1',en2:'f_en2',en3:'f_en3',en4:'f_en4',nationality:'f_nationality',education:'f_education',employment:'f_employment',income_source:'f_income_source',additional_income:'f_additional_income',monthly_income:'f_monthly_income'};Object.entries(map).forEach(([k,id])=>{const el=$(id);if(el&&el.value)fd.append(k,el.value)});document.querySelectorAll('input[type=radio]:checked').forEach(r=>fd.append(r.name,r.value));fd.append('signature',S.signatureFile);const r1=await fetch('/submit-details',{method:'POST',body:fd,credentials:'same-origin'});if(!r1.ok){m.className='msg err';m.textContent='فشل حفظ البيانات';return}const r2=await fetch('/create-customer-account',{method:'POST',credentials:'same-origin'});const t2=await r2.text();let j2=null;try{j2=JSON.parse(t2)}catch{}if(!r2.ok){m.className='msg err';m.textContent=j2?.error||j2?.ResultMessage?.message||t2.slice(0,220);return}m.className='msg ok';m.textContent='تم إنشاء الحساب بنجاح!'}finally{hide()}}
 
-BASE = "https://onlineaccount.bok-sd.com"
-UA_BASE = "https://onlineaccount.bok-sd.com:18443/"
-LV_BASE = "https://onlineaccount.bok-sd.com:20443"
-REGULA_BASE = "https://faceapi.regulaforensics.com"
+function render(){setProgress();if(S.step===1)renderStep1();else if(S.step===2)renderStep2();else if(S.step===3)renderStep3();else if(S.step===4)renderStep4();else renderStep5();window.scrollTo({top:0,behavior:'smooth'})}
+render();
+</script>
+</body></html>"""
 
-_STATIC_HEADER = (
-    '{"buffer":"BAhINMphybWPjFhUdgfrsZJ1GwHis/wa4ZRmfJDq+63orENErsr'
-    '+vcZtNLYcRLfZbVZvo/shS3S9WkE1DZRS/ow=","curveType":"prime256v1",'
-    '"keyType":"publicKey"}'
-)
-
-_SESSIONS = {}
-_CLIENT_KEYS = {}
-_VIDEO_RAW = {}
-_REGULA_TX = {}
-
-
-def log(*a):
-    print("[*]", *a, flush=True)
-
-
-def normalize_mobile(m):
-    m = (m or "").strip().replace(" ", "").replace("-", "").replace("+", "")
-    if m.startswith("0"):
-        m = "249" + m[1:]
-    elif not m.startswith("249"):
-        m = "249" + m
-    return m
-
-
-def get_session(uid=None):
-    if uid and uid in _SESSIONS:
-        return _SESSIONS[uid]
-    s = requests.Session()
-    s.verify = False
-    s.headers.update({
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
-        ),
-        "Accept": "application/json, text/plain, */*",
-        "Content-Type": "application/json",
-        "Origin": BASE,
-        "Referer": BASE + "/",
-        "sec-ch-ua": '"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
-        "sec-ch-ua-platform": '"Android"',
-        "sec-ch-ua-mobile": "?1",
-    })
-    if uid:
-        _SESSIONS[uid] = s
-    return s
-
-
-def decode_captcha(tok):
-    try:
-        p = tok.split(".")[1]
-        p += "=" * (-len(p) % 4)
-        return json.loads(base64.urlsafe_b64decode(p)).get("captcha_text")
-    except Exception:
-        return None
-
-
-def get_client_key(uid):
-    if uid in _CLIENT_KEYS:
-        return _CLIENT_KEYS[uid]["priv"], _CLIENT_KEYS[uid]["header"]
-    if _HAS_ECDSA:
-        sk = SigningKey.generate(curve=NIST256p)
-        pub = b"\x04" + sk.verifying_key.to_string()
-        header = json.dumps({
-            "buffer": base64.b64encode(pub).decode(),
-            "curveType": "prime256v1",
-            "keyType": "publicKey",
-        }, separators=(",", ":"))
-    else:
-        sk = None
-        header = _STATIC_HEADER
-    _CLIENT_KEYS[uid] = {"priv": sk, "header": header}
-    return sk, header
-
-
-def compress_image_b64(b64, max_side=2048, q=90):
-    try:
-        raw = base64.b64decode(b64)
-        img = Image.open(io.BytesIO(raw))
-        if img.mode in ("RGBA", "LA", "P"):
-            img = img.convert("RGB")
-        w, h = img.size
-        if max(w, h) > max_side:
-            r = max_side / max(w, h)
-            img = img.resize((int(w * r), int(h * r)), Image.LANCZOS)
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=q, optimize=True)
-        return base64.b64encode(buf.getvalue()).decode("ascii")
-    except Exception:
-        return b64
-
-
-def jresp(r, ok_status=True):
-    try:
-        j = r.json()
-    except Exception:
-        return json.dumps(
-            {"error": "non-json", "status": r.status_code, "raw": r.text[:500]},
-            ensure_ascii=False,
-        ), 400
-    if not ok_status:
-        return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
-    ok = j.get("ResultMessage", {}).get("status") == "00"
-    return json.dumps(j, ensure_ascii=False, indent=2), (200 if ok else 400)
-
-
-def empty_payload(uid):
-    qs = [
-        "FirstName in English", "SecondName in English",
-        "ThirdName in English", "LastName in English",
-        "FirstName in Arabic", "SecondName in Arabic",
-        "ThirdName in Arabic", "LastName in Arabic",
-        "National ID No", "Date of Birth", "Mother's FullName",
-        "Customer's FullName", "Gender", "Area", "City", "District",
-        "Details(Street, Block, House No etc)", "Country of Birth",
-        "Nationality", "Country of Residence", "Educational Qualification",
-        "Employment Status", "Primary Source of Income", "Marital Status",
-        "Employer Name", "Currency(s)", "CIF Type", "Account Type",
-        "Branch", "No of Spouse", "No of Children", "Language Preference",
-    ]
-    return {
-        "UserID": uid,
-        "language": "Arabic",
-        "formjson": {
-            "customerdetails": [{"Question": q, "Answer": ""} for q in qs]
-        },
-        "Signature": "",
-    }
-
-
-def server_form_values():
-    ocr = session.get("fetch_result") or session.get("ocr") or {}
-    d = session.get("details") or {}
-    en_raw = (ocr.get("SUDANPASSPORT - EnglishName") or "").strip()
-    en_parts = (en_raw.split() if en_raw else []) + [""] * 4
-
-    def pick(*keys, default=""):
-        for k in keys:
-            v = ocr.get(k) or d.get(k)
-            if v:
-                return v
-        return default
-
-    values = {
-        "en1": en_parts[0], "en2": en_parts[1],
-        "en3": en_parts[2], "en4": en_parts[3],
-        "doc_number": pick("SUDANPASSPORT - IDNumber", "doc_number"),
-        "dob": pick("SUDANPASSPORT - DateOfBirth", "dob"),
-        "issue_date": pick("SUDANPASSPORT - IssueDate", "issue_date"),
-        "expiry_date": pick("SUDANPASSPORT - ExpiryDate", "expiry_date"),
-        "issue_place": pick("SUDANPASSPORT - IssuePlace", "issue_place"),
-        "birth_country": pick("SUDANPASSPORT - CountryOfBirth", "birth_country"),
-        "nationality": pick("SUDANPASSPORT - Nationality", "nationality", default="السودان"),
-        "marital": pick("SUDANPASSPORT - MaritalStatus", "marital"),
-        "employer": d.get("employer", ""),
-        "account_type": pick("SUDANPASSPORT - AccountType", "account_type", default="حساب توفير/ إدخاري"),
-        "branch": pick("SUDANPASSPORT - Branch", "branch", default="الرميلة"),
-    }
-    locked = {k: bool(v) for k, v in values.items()}
-    has_en = bool(en_raw)
-    for i in range(1, 5):
-        locked[f"en{i}"] = has_en and bool(en_parts[i - 1])
-    return values, locked, ocr, d
-
-
-@app.route("/ping")
-def ping():
-    return "pong", 200
-
-
-@app.route("/healthz")
-def healthz():
-    return jsonify({"ok": True, "ts": int(time.time())})
-
-
-@app.route("/register", methods=["POST"])
-def register():
-    mobile = normalize_mobile(request.form.get("mobile", ""))
-    email = request.form.get("email", "").strip()
-    if not mobile or not email:
-        return "mobile/email مطلوبين", 400
-    s = get_session()
-    cap = s.get(UA_BASE + "generate_captcha_img/", timeout=30).json()
-    if cap.get("ResultMessage", {}).get("status") != "00":
-        return "فشل الكابتشا", 400
-    token = cap["ResultMessage"]["captcha_token"]
-    r = s.post(UA_BASE + "new-user-details/", json={
-        "MobileNumber": mobile, "email": email,
-        "captcha": decode_captcha(token), "language": "Arabic", "token": token,
-    }, timeout=30)
-    j = r.json()
-    if j.get("ResultMessage", {}).get("status") != "00":
-        return "فشل التسجيل: " + json.dumps(j.get("ResultMessage", {}), ensure_ascii=False), 400
-    uid = j["ResultMessage"]["UserId"]
-    session.update(user_id=uid, mobile=mobile, email=email)
-    _SESSIONS[uid] = s
-    get_client_key(uid)
-    return jsonify({"ok": True, "UserId": uid})
-
-
-@app.route("/otp", methods=["POST"])
-def otp():
-    code = request.form.get("otp", "").strip()
-    uid = session.get("user_id")
-    if not uid:
-        return "لا توجد جلسة", 400
-    s = get_session(uid)
-    r = s.post(UA_BASE + "ValidateOTP/", json={
-        "MailToAddress": session.get("email", ""),
-        "OTPNumber": code,
-        "SMSToAddress": session.get("mobile", ""),
-        "UserID": uid, "language": "Arabic",
-    }, timeout=30)
-    return jresp(r)
-
-
-@app.route("/kyc", methods=["POST"])
-def kyc():
-    uid = session.get("user_id")
-    if not uid:
-        return "لا توجد جلسة", 400
-    nid = request.form.get("national_id", "").strip()
-    if not nid:
-        return "الرقم الوطني مطلوب", 400
-    session["kyc_method"] = "nid"
-    session["scrutinydoctype"] = ""
-    session.pop("ocr", None)
-    s = get_session(uid)
-    r = s.post(UA_BASE + "FetchNID_data/", json={
-        "UserID": uid, "UserName": "", "UserFirstName": "",
-        "UserSecondName": "", "UserThirdName": "", "UserFourthName": "",
-        "NationalID": nid,
-        "UserMobile": normalize_mobile(session.get("mobile", "")),
-        "UserEmail": session.get("email", ""),
-        "RequestSource": "OCREngine", "language": "Arabic",
-    }, timeout=30)
-    j = r.json()
-    if j.get("ResultMessage", {}).get("status") == "00":
-        session["ocr"] = j.get("ResultMessage", {}).get("result", {})
-    new_uid = j.get("ResultMessage", {}).get("UserId") or j.get("ResultMessage", {}).get("UserID")
-    if new_uid and new_uid != uid:
-        session["user_id"] = new_uid
-        _SESSIONS[new_uid] = s
-    return jresp(r)
-
-
-@app.route("/kyc-passport-b64", methods=["POST"])
-def kyc_passport_b64():
-    uid = session.get("user_id")
-    if not uid:
-        return "لا توجد جلسة", 400
-    b64 = request.form.get("passport_b64", "").strip()
-    if not b64:
-        return "لا توجد صورة", 400
-    b64 = compress_image_b64(b64)
-    session["kyc_method"] = "passport"
-    session["scrutinydoctype"] = "جواز سفر"
-    s = get_session(uid)
-    r = s.post(UA_BASE + "upload-multiple/", json={
-        "UserID": uid, "language": "Arabic", "data": {"SudanPassport": b64},
-    }, timeout=60)
-    if r.status_code == 413:
-        return "الصورة كبيرة", 413
-    j = r.json()
-    if j.get("ResultMessage", {}).get("status") != "00":
-        return "فشل الرفع: " + json.dumps(j, ensure_ascii=False), 400
-    r2 = s.post(UA_BASE + "process_files_reg/", json={
-        "UserID": uid, "Doctype": ["SudanPassport"], "language": "Arabic",
-    }, timeout=30)
-    try:
-        j2 = r2.json()
-    except Exception:
-        return "رد OCR غير JSON: " + r2.text[:300], 400
-    if j2.get("ResultMessage", {}).get("status") == "00":
-        session["ocr"] = j2.get("ResultMessage", {}).get("result", {})
-    ok = j2.get("ResultMessage", {}).get("status") == "00"
-    return json.dumps({"upload": j, "ocr": j2}, ensure_ascii=False, indent=2), (200 if ok else 400)
-
-
-@app.route("/liveness-start", methods=["POST"])
-def liveness_start():
-    uid = session.get("user_id")
-    if not uid:
-        return "لا توجد جلسة", 400
-    s = get_session(uid)
-    front_id = hashlib.sha256(b"camera 1, facing front").hexdigest()
-    back_id = hashlib.sha256(b"camera 0, facing back").hexdigest()
-    front_gid = hashlib.sha256(os.urandom(32) + b"front").hexdigest()
-    back_gid = hashlib.sha256(os.urandom(32) + b"back").hexdigest()
-    cameras = [
-        {"cameraID": front_id, "label": "camera 1, facing front", "groupId": front_gid, "facing": "front"},
-        {"cameraID": back_id, "label": "camera 0, facing back", "groupId": back_gid, "facing": "back"},
-    ]
-    body = {
-        "type": 1, "tag": "", "tenant": None, "env": None,
-        "metadata": {
-            "platform": "Web", "osVersion": "12.0.0", "sdkVersion": "8.5",
-            "hostAppId": BASE, "userID": uid,
-            "deviceModel": "Android/12.0.0 Chrome/159.0.0.0",
-            "hostAppVersion": "Chrome/159.0.0.0",
-            "rawCH": {
-                "brands": [
-                    {"brand": "Google Chrome", "version": "159"},
-                    {"brand": "Not/A)Brand", "version": "8"},
-                    {"brand": "Chromium", "version": "159"},
-                ],
-                "mobile": True, "platform": "Android", "platformVersion": "12.0.0",
-            },
-            "cameraState": cameras, "serviceUrl": LV_BASE,
-            "currentCameraInfo": {"cameraID": front_id},
-            "rawUA": s.headers["User-Agent"], "ramTotalGB": 8,
-        },
-    }
-    r = s.post(LV_BASE + "/api/v2/liveness/start", json=body, timeout=30)
-    j = r.json()
-    tx = j.get("transactionId") or j.get("ResultMessage", {}).get("transactionId")
-    pk = j.get("publicKey") or j.get("ResultMessage", {}).get("publicKey")
-    sid = j.get("sessionId") or j.get("ResultMessage", {}).get("sessionId")
-    pin = (j.get("config") or {}).get("pin") if isinstance(j.get("config"), dict) else None
-    if tx: session["liveness_tx"] = tx
-    if sid: session["liveness_sid"] = sid
-    if pk: session["liveness_pubkey"] = pk
-    if pin: session["liveness_pin"] = pin
-    return jsonify({
-        "transactionId": tx,
-        "publicKey": pk,
-        "sessionId": sid,
-        "tag": "liveness_default",
-        "serviceUrl": REGULA_BASE,
-        "raw": j,
-    }), (200 if r.ok else 400)
-
-
-@app.route("/liveness-video", methods=["POST"])
-def liveness_video():
-    uid = session.get("user_id"); tx = session.get("liveness_tx")
-    if not uid or not tx:
-        return "لا توجد جلسة liveness", 400
-    raw = request.get_data()
-    if not raw:
-        vf = request.files.get("video")
-        if vf:
-            raw = vf.read()
-    if not raw:
-        return "لا يوجد فيديو", 400
-    if len(raw) < 100:
-        return "البيانات فارغة", 400
-    _VIDEO_RAW[uid] = raw
-    s = get_session(uid)
-    r = s.post(
-        LV_BASE + "/api/v2/liveness/video",
-        params={"transactionId": tx, "tag": "liveness_default"},
-        data=raw,
-        headers={"Content-Type": None},
-        timeout=180,
-    )
-    return json.dumps({"status": r.status_code}, ensure_ascii=False), (200 if r.ok else 400)
-
-
-@app.route("/liveness-result", methods=["POST"])
-def liveness_result():
-    uid = session.get("user_id"); tx = session.get("liveness_tx")
-    if not uid or not tx:
-        return "لا توجد جلسة liveness", 400
-    body = request.get_data()
-    if not body:
-        body = _VIDEO_RAW.get(uid, b"")
-    s = get_session(uid); _, header = get_client_key(uid)
-    sig = hashlib.sha256(tx.encode() + (body or b"")).hexdigest().upper()
-    r = s.post(
-        LV_BASE + "/api/v2/liveness",
-        params={"sig": sig, "transactionId": tx},
-        data=body or b"",
-        headers={"X-CLIENT-KEY": header, "Content-Type": None},
-        timeout=180,
-    )
-    try:
-        j = r.json() if r.text else {}
-    except Exception:
-        j = {"raw": r.text[:400]}
-    if isinstance(j, dict):
-        if j.get("sessionId"): session["liveness_sid"] = j["sessionId"]
-        if j.get("tag"): session["liveness_tag"] = j["tag"]
-    return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
-
-
-@app.route("/face-match", methods=["POST"])
-def face_match():
-    uid = session.get("user_id"); tx = session.get("liveness_tx")
-    if not uid or not tx:
-        return "لا توجد جلسة/transaction", 400
-    doctype = session.get("scrutinydoctype", "")
-    if not doctype and session.get("kyc_method") == "passport":
-        doctype = "جواز سفر"
-    s = get_session(uid)
-    r = s.post(UA_BASE + "face_match_reg/", json={
-        "UserID": uid,
-        "scrutinydoctype": doctype,
-        "language": "Arabic",
-        "transactionId": tx,
-    }, timeout=60)
-    return jresp(r)
-
-
-@app.route("/fetch-result", methods=["POST"])
-def fetch_result():
-    uid = session.get("user_id")
-    if not uid:
-        return jsonify({"error": "no session"}), 400
-    s = get_session(uid)
-    r = s.post(UA_BASE + "fetch-result/", json={"UserID": uid, "language": "Arabic"}, timeout=30)
-    j = r.json()
-    res = j.get("ResultMessage", {}).get("result", {}) or {}
-    session["fetch_result"] = res
-    session["liveness_ok"] = res.get("SUDANPASSPORT - livenessStatus") == "True"
-    session["fvstatus"] = bool(res.get("SUDANPASSPORT - fvstatus"))
-    session["fvconfidence"] = res.get("SUDANPASSPORT - fvconfidence")
-    return jsonify({
-        "fvstatus": session["fvstatus"],
-        "fvconfidence": session["fvconfidence"],
-        "liveness_ok": session["liveness_ok"],
-        "raw": res,
-    })
-
-
-@app.route("/form-data", methods=["POST"])
-def form_data():
-    uid = session.get("user_id")
-    if not uid:
-        return jsonify({"error": "no session"}), 400
-    values, locked, ocr, d = server_form_values()
-    return jsonify({
-        "values": values, "locked": locked,
-        "en_from_doc": bool((ocr.get("SUDANPASSPORT - EnglishName") or "").strip()),
-        "fvconfidence": session.get("fvconfidence"),
-        "fvstatus": session.get("fvstatus"),
-        "liveness_ok": session.get("liveness_ok"),
-        "raw_ocr": ocr,
-    })
-
-
-@app.route("/submit-details", methods=["POST"])
-def submit_details():
-    uid = session.get("user_id")
-    if not uid:
-        return "لا توجد جلسة", 400
-    keys = [
-        "birth_country", "nationality", "residence", "education", "employment",
-        "income_source", "marital", "employer", "currency", "cif_type",
-        "us_born", "us_address", "us_phone", "us_transfer", "us_poa",
-        "account_type", "branch", "issue_date", "expiry_date",
-        "doc_number", "issue_place", "en1", "en2", "en3", "en4",
-    ]
-    details = dict(session.get("details") or {})
-    for k in keys:
-        v = request.form.get(k, "")
-        if v:
-            details[k] = v
-    session["details"] = details
-    sig = request.files.get("signature")
-    if sig:
-        session["signature_b64"] = base64.b64encode(sig.read()).decode("ascii")
-    return jsonify({"saved": details, "has_signature": bool(sig)})
-
-
-@app.route("/create-customer-account", methods=["POST"])
-def create_account():
-    uid = session.get("user_id")
-    if not uid:
-        return "لا توجد جلسة", 400
-    if not session.get("fvstatus"):
-        return json.dumps({
-            "error": "face verify failed",
-            "fvconfidence": session.get("fvconfidence"),
-            "hint": "لم يُقبل التحقق من الوجه. أعد تشغيل التحقق.",
-        }, ensure_ascii=False, indent=2), 400
-    s = get_session(uid)
-    payload = empty_payload(uid)
-    values, _, ocr, d = server_form_values()
-    en = [values["en1"], values["en2"], values["en3"], values["en4"]]
-    ar = (ocr.get("SUDANPASSPORT - CustomerFullNameAr") or "").split()
-    ar += [""] * (4 - len(ar))
-    FILL = {
-        "FirstName in English": en[0], "SecondName in English": en[1],
-        "ThirdName in English": en[2], "LastName in English": en[3],
-        "FirstName in Arabic": ar[0], "SecondName in Arabic": ar[1],
-        "ThirdName in Arabic": ar[2], "LastName in Arabic": ar[3],
-        "National ID No": values["doc_number"],
-        "Date of Birth": values["dob"],
-        "Mother's FullName": ocr.get("SUDANPASSPORT - CustomerMotherFullNameAr", ""),
-        "Customer's FullName": ocr.get("SUDANPASSPORT - CustomerFullNameAr", ""),
-        "Gender": "ذكر" if ocr.get("SUDANPASSPORT - Gender") == "m" else "أنثى",
-        "Area": "الخرطوم", "City": "الخرطوم", "District": "الشهداء وسوبا",
-        "Details(Street, Block, House No etc)": ocr.get("SUDANPASSPORT - CustomerAddress", ""),
-        "Country of Birth": values["birth_country"],
-        "Nationality": values["nationality"],
-        "Country of Residence": values["nationality"],
-        "Educational Qualification": d.get("education", "بكالريوس"),
-        "Employment Status": d.get("employment", "موظف"),
-        "Primary Source of Income": d.get("income_source", "مرتب"),
-        "Marital Status": values["marital"],
-        "Employer Name": values["employer"] or d.get("employer", ""),
-        "Currency(s)": d.get("currency", "SDG"),
-        "CIF Type": d.get("cif_type", "Individual"),
-        "Account Type": values["account_type"],
-        "Branch": values["branch"],
-        "No of Spouse": d.get("no_spouse", "0"),
-        "No of Children": d.get("no_children", "0"),
-        "Language Preference": "Arabic",
-    }
-    for item in payload["formjson"]["customerdetails"]:
-        q = item["Question"]
-        if q in FILL:
-            item["Answer"] = FILL[q] or ""
-    if session.get("signature_b64"):
-        payload["Signature"] = session["signature_b64"]
-    r = s.post(
-        UA_BASE + "create-customer-account/",
-        data=json.dumps(payload, ensure_ascii=False),
-        headers={"Content-Type": "application/json"},
-        timeout=300,
-    )
-    return jresp(r, ok_status=False)
-
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "5000"))
-    host = os.environ.get("HOST", "0.0.0.0")
-    print(f"[*] BOK + Regula bridge on http://{host}:{port}", flush=True)
-    print(f"[*] ecdsa={_HAS_ECDSA}", flush=True)
-    app.run(host=host, port=port, debug=False, threaded=True)
+@app.route("/")
+@app.route("/ui")
+def index():
+    return Response(_INDEX_HTML, mimetype="text/html; charset=utf-8")
