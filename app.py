@@ -1,428 +1,475 @@
+#!/usr/bin/env python3
 # lang: Python, file: app.py
 # target: Python 3.10+
-# build: pip install flask flask-session requests && python app.py
-# *BOK 18443 single-file portal: captcha → register → OTP → NID → liveness → face-match → upload → create-account*
+# build: pip install -r requirements.txt && python app.py
+# *BOK 18443 + Regula FaceLiveness: full 5-step onboarding with browser-side SDK*
 from __future__ import annotations
 
 import base64
+import hashlib
+import io
+import json
 import os
-from flask import Flask, Response, jsonify, request, session
-from flask_session import Session
-import requests
+import time
 
-# ═══════════════════════════════════════════════════════════════════════
-# config
-# ═══════════════════════════════════════════════════════════════════════
-BANK = "https://onlineaccount.bok-sd.com:18443"
-UA = (
-    "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
-)
-LANGUAGE = "Arabic"
-PORT = int(os.environ.get("PORT", "3000"))
+import requests
+import urllib3
+from flask import Flask, Response, jsonify, request, session
+from PIL import Image
+
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+try:
+    from ecdsa import NIST256p, SigningKey
+    _HAS_ECDSA = True
+except Exception:
+    _HAS_ECDSA = False
 
 app = Flask(__name__)
-app.config["SECRET_KEY"] = os.environ.get("SESSION_SECRET", "dev-only-change-me")
-app.config["SESSION_TYPE"] = "filesystem"
-app.config["SESSION_PERMANENT"] = False
-app.config["SESSION_FILE_DIR"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".flask_session")
+app.secret_key = os.environ.get("SECRET_KEY", "bok-regula-2026")
+app.config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024
+app.config["JSON_AS_ASCII"] = False
+app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "0") == "1"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
-app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
-Session(app)
 
-# ═══════════════════════════════════════════════════════════════════════
-# per-user bank session
-# ═══════════════════════════════════════════════════════════════════════
-def get_bank_cookies() -> str:
-    return session.get("bank_cookies", "")
+BASE = "https://onlineaccount.bok-sd.com"
+UA_BASE = "https://onlineaccount.bok-sd.com:18443/"
+LV_BASE = "https://onlineaccount.bok-sd.com:20443"
+REGULA_BASE = "https://faceapi.regulaforensics.com"
 
-def absorb_cookies(resp: requests.Response) -> None:
-    set_cookies = resp.raw.headers.getlist("Set-Cookie") if hasattr(resp.raw, "headers") else []
-    if not set_cookies:
-        sc = resp.headers.get("Set-Cookie")
-        set_cookies = [sc] if sc else []
-    if not set_cookies:
-        return
+_STATIC_HEADER = (
+    '{"buffer":"BAhINMphybWPjFhUdgfrsZJ1GwHis/wa4ZRmfJDq+63orENErsr'
+    '+vcZtNLYcRLfZbVZvo/shS3S9WkE1DZRS/ow=","curveType":"prime256v1",'
+    '"keyType":"publicKey"}'
+)
 
-    jar: dict[str, str] = {}
-    for chunk in get_bank_cookies().split("; "):
-        if "=" in chunk:
-            k, v = chunk.split("=", 1)
-            jar[k] = v
-    for c in set_cookies:
-        pair = c.split(";")[0]
-        if "=" in pair:
-            k, v = pair.split("=", 1)
-            jar[k] = v
-    session["bank_cookies"] = "; ".join(f"{k}={v}" for k, v in jar.items())
+_SESSIONS: dict[str, requests.Session] = {}
+_CLIENT_KEYS: dict[str, dict] = {}
 
-def bank_headers(extra: dict | None = None) -> dict:
-    h = {
+def log(*a):
+    print("[*]", *a, flush=True)
+
+def normalize_mobile(m: str) -> str:
+    m = (m or "").strip().replace(" ", "").replace("-", "").replace("+", "")
+    if m.startswith("0"):
+        m = "249" + m[1:]
+    elif not m.startswith("249"):
+        m = "249" + m
+    return m
+
+def get_session(uid: str | None = None) -> requests.Session:
+    if uid and uid in _SESSIONS:
+        return _SESSIONS[uid]
+    s = requests.Session()
+    s.verify = False
+    s.headers.update({
+        "User-Agent": (
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
+        ),
         "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "ar-EG,ar;q=0.5",
-        "User-Agent": UA,
-        "Origin": "https://onlineaccount.bok-sd.com",
-        "Referer": "https://onlineaccount.bok-sd.com/",
-        "sec-ch-ua": '"Brave";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
-        "sec-ch-ua-mobile": "?1",
-        "sec-ch-ua-platform": '"Android"',
-        "Sec-Fetch-Site": "same-site",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Dest": "empty",
+        "Content-Type": "application/json",
+        "Origin": BASE,
+        "Referer": BASE + "/",
+    })
+    if uid:
+        _SESSIONS[uid] = s
+    return s
+
+def decode_captcha(tok: str) -> str | None:
+    try:
+        p = tok.split(".")[1]
+        p += "=" * (-len(p) % 4)
+        return json.loads(base64.urlsafe_b64decode(p)).get("captcha_text")
+    except Exception:
+        return None
+
+def get_client_key(uid: str) -> tuple:
+    if uid in _CLIENT_KEYS:
+        return _CLIENT_KEYS[uid]["priv"], _CLIENT_KEYS[uid]["header"]
+    if _HAS_ECDSA:
+        sk = SigningKey.generate(curve=NIST256p)
+        pub = b"\x04" + sk.verifying_key.to_string()
+        header = json.dumps({
+            "buffer": base64.b64encode(pub).decode(),
+            "curveType": "prime256v1",
+            "keyType": "publicKey",
+        }, separators=(",", ":"))
+    else:
+        sk = None
+        header = _STATIC_HEADER
+    _CLIENT_KEYS[uid] = {"priv": sk, "header": header}
+    return sk, header
+
+def compress_image_b64(b64: str, max_side: int = 2048, q: int = 90) -> str:
+    try:
+        raw = base64.b64decode(b64)
+        img = Image.open(io.BytesIO(raw))
+        if img.mode in ("RGBA", "LA", "P"):
+            img = img.convert("RGB")
+        w, h = img.size
+        if max(w, h) > max_side:
+            r = max_side / max(w, h)
+            img = img.resize((int(w * r), int(h * r)), Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=q, optimize=True)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception:
+        return b64
+
+# ═══════════════════════════════════════════════════════════════════════
+# API: registration → OTP → KYC → liveness start → face-match → result
+# ═══════════════════════════════════════════════════════════════════════
+@app.route("/ping")
+def ping():
+    return "pong", 200
+
+@app.route("/healthz")
+def healthz():
+    return jsonify({"ok": True, "ts": int(time.time())})
+
+@app.route("/register", methods=["POST"])
+def register():
+    mobile = normalize_mobile(request.form.get("mobile", ""))
+    email = request.form.get("email", "").strip()
+    if not mobile or not email:
+        return "mobile/email مطلوبين", 400
+    s = get_session()
+    cap = s.get(UA_BASE + "generate_captcha_img/", timeout=30).json()
+    if cap.get("ResultMessage", {}).get("status") != "00":
+        return "فشل الكابتشا", 400
+    token = cap["ResultMessage"]["captcha_token"]
+    r = s.post(UA_BASE + "new-user-details/", json={
+        "MobileNumber": mobile, "email": email,
+        "captcha": decode_captcha(token), "language": "Arabic", "token": token,
+    }, timeout=30)
+    j = r.json()
+    if j.get("ResultMessage", {}).get("status") != "00":
+        return "فشل التسجيل", 400
+    uid = j["ResultMessage"]["UserId"]
+    session.update(user_id=uid, mobile=mobile, email=email)
+    _SESSIONS[uid] = s
+    get_client_key(uid)
+    return jsonify({"ok": True, "UserId": uid})
+
+@app.route("/otp", methods=["POST"])
+def otp():
+    code = request.form.get("otp", "").strip()
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    s = get_session(uid)
+    r = s.post(UA_BASE + "ValidateOTP/", json={
+        "MailToAddress": session.get("email", ""),
+        "OTPNumber": code,
+        "SMSToAddress": session.get("mobile", ""),
+        "UserID": uid, "language": "Arabic",
+    }, timeout=30)
+    j = r.json()
+    ok = j.get("ResultMessage", {}).get("status") == "00"
+    return json.dumps(j, ensure_ascii=False, indent=2), (200 if ok else 400)
+
+@app.route("/kyc", methods=["POST"])
+def kyc():
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    nid = request.form.get("national_id", "").strip()
+    if not nid:
+        return "الرقم الوطني مطلوب", 400
+    session["kyc_method"] = "nid"
+    s = get_session(uid)
+    r = s.post(UA_BASE + "FetchNID_data/", json={
+        "UserID": uid, "UserName": "", "UserFirstName": "",
+        "UserSecondName": "", "UserThirdName": "", "UserFourthName": "",
+        "NationalID": nid,
+        "UserMobile": normalize_mobile(session.get("mobile", "")),
+        "UserEmail": session.get("email", ""),
+        "RequestSource": "OCREngine", "language": "Arabic",
+    }, timeout=30)
+    return r.text, r.status_code
+
+# ═══════════════════════════════════════════════════════════════════════
+# Regula FaceLiveness bridge
+# ═══════════════════════════════════════════════════════════════════════
+@app.route("/liveness-start", methods=["POST"])
+def liveness_start():
+    """Called by the browser Regula SDK before opening the camera."""
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    s = get_session(uid)
+
+    front_id = hashlib.sha256(b"camera 1, facing front").hexdigest()
+    back_id = hashlib.sha256(b"camera 0, facing back").hexdigest()
+    front_gid = hashlib.sha256(os.urandom(32) + b"front").hexdigest()
+    back_gid = hashlib.sha256(os.urandom(32) + b"back").hexdigest()
+    cameras = [
+        {"cameraID": front_id, "label": "camera 1, facing front", "groupId": front_gid, "facing": "front"},
+        {"cameraID": back_id, "label": "camera 0, facing back", "groupId": back_gid, "facing": "back"},
+    ]
+    body = {
+        "type": 1, "tag": "", "tenant": None, "env": None,
+        "metadata": {
+            "platform": "Web", "osVersion": "12.0.0", "sdkVersion": "8.5",
+            "hostAppId": BASE, "userID": uid,
+            "deviceModel": "Android/12.0.0 Chrome/159.0.0.0",
+            "hostAppVersion": "Chrome/159.0.0.0",
+            "rawCH": {
+                "brands": [
+                    {"brand": "Google Chrome", "version": "159"},
+                    {"brand": "Not/A)Brand", "version": "8"},
+                    {"brand": "Chromium", "version": "159"},
+                ],
+                "mobile": True, "platform": "Android", "platformVersion": "12.0.0",
+            },
+            "cameraState": cameras, "serviceUrl": LV_BASE,
+            "currentCameraInfo": {"cameraID": front_id},
+            "rawUA": s.headers["User-Agent"], "ramTotalGB": 8,
+        },
     }
-    c = get_bank_cookies()
-    if c:
-        h["Cookie"] = c
-    if request.headers.get("Authorization"):
-        h["Authorization"] = request.headers["Authorization"]
-    if extra:
-        h.update(extra)
-    return h
+    r = s.post(LV_BASE + "/api/v2/liveness/start", json=body, timeout=30)
+    j = r.json()
+    tx = j.get("transactionId") or j.get("ResultMessage", {}).get("transactionId")
+    pk = j.get("publicKey") or j.get("ResultMessage", {}).get("publicKey")
+    sid = j.get("sessionId") or j.get("ResultMessage", {}).get("sessionId")
+    if tx: session["liveness_tx"] = tx
+    if sid: session["liveness_sid"] = sid
+    if pk: session["liveness_pubkey"] = pk
 
-def json_data(resp: requests.Response) -> dict:
-    ct = (resp.headers.get("Content-Type") or "").lower()
-    if "application/json" in ct:
-        try:
-            return resp.json()
-        except ValueError:
-            pass
-    return {"raw": (resp.text or "")[:400]}
+    # Return the config Regula Web SDK expects to spin up its camera session
+    return jsonify({
+        "transactionId": tx,
+        "publicKey": pk,
+        "sessionId": sid,
+        "tag": "liveness_default",
+        "serviceUrl": LV_BASE,
+        "regula": {
+            "serviceUrl": REGULA_BASE,
+            "transactionId": tx,
+            "publicKey": pk,
+        },
+        "raw": j,
+    }), (200 if r.ok else 400)
 
-def bank_call(method: str, path: str, *, json_body=None, extra_headers=None, timeout=30) -> requests.Response:
-    resp = requests.request(
-        method,
-        BANK + path,
-        headers=bank_headers(extra_headers),
-        json=json_body,
-        timeout=timeout,
-        verify=True,
+@app.route("/liveness-video", methods=["POST"])
+def liveness_video():
+    """The Regula SDK POSTs raw video bytes here after it finishes recording."""
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة liveness", 400
+    raw = request.get_data()
+    if not raw:
+        vf = request.files.get("video")
+        if vf:
+            raw = vf.read()
+    if not raw or len(raw) < 100:
+        return "لا يوجد فيديو", 400
+    s = get_session(uid)
+    r = s.post(
+        LV_BASE + "/api/v2/liveness/video",
+        params={"transactionId": tx, "tag": "liveness_default"},
+        data=raw,
+        headers={"Content-Type": None},
+        timeout=180,
     )
-    absorb_cookies(resp)
-    return resp
+    return json.dumps({"status": r.status_code, "ok": r.ok}, ensure_ascii=False), (200 if r.ok else 400)
 
-def _s(d: dict, *keys):
-    for k in keys:
-        if isinstance(d, dict) and d.get(k):
-            return d[k]
-    return None
-
-# ═══════════════════════════════════════════════════════════════════════
-# API routes
-# ═══════════════════════════════════════════════════════════════════════
-@app.get("/api/health")
-def api_health():
-    return jsonify(ok=True, hasBankSession=bool(get_bank_cookies()))
-
-@app.get("/api/captcha")
-def api_captcha():
-    try:
-        r = requests.get(BANK + "/generate_captcha_img/", headers=bank_headers(), timeout=15)
-        absorb_cookies(r)
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-
-    if r.status_code != 200:
-        return jsonify(ok=False, error=f"bank returned {r.status_code}"), r.status_code
-
-    token = r.headers.get("X-Token") or r.headers.get("Authorization") or r.headers.get("Token") or ""
-    ct = r.headers.get("Content-Type") or "image/png"
-    b64 = base64.b64encode(r.content).decode("ascii")
-    return jsonify(ok=True, token=token, contentType=ct, dataUrl=f"data:{ct};base64,{b64}")
-
-@app.post("/api/register")
-def api_register():
-    body = request.get_json(silent=True) or {}
-    MobileNumber = body.get("MobileNumber")
-    email = body.get("email")
-    captcha = body.get("captcha")
-    token = body.get("token")
-    language = body.get("language") or LANGUAGE
-    if not (MobileNumber and email and captcha and token):
-        return jsonify(ok=False, error="missing MobileNumber/email/captcha/token"), 400
-
-    try:
-        r = bank_call(
-            "POST", "/new-user-details/",
-            json_body={
-                "MobileNumber": MobileNumber, "email": email,
-                "captcha": captcha, "language": language, "token": token,
-            },
-            extra_headers={"Content-Type": "application/json"},
-            timeout=20,
-        )
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-
-    data = json_data(r)
-    inner = data.get("data") if isinstance(data.get("data"), dict) else {}
-    userId = _s(data, "UserID", "userId", "user_id", "id") or _s(inner, "UserID", "userId", "id")
-    return jsonify(ok=200 <= r.status_code < 300, status=r.status_code, userId=userId, response=data), r.status_code
-
-@app.post("/api/validate-otp")
-def api_validate_otp():
-    body = request.get_json(silent=True) or {}
-    OTPNumber = body.get("OTPNumber")
-    UserID = body.get("UserID")
-    if not (OTPNumber and UserID):
-        return jsonify(ok=False, error="missing OTPNumber/UserID"), 400
-
-    try:
-        r = bank_call(
-            "POST", "/ValidateOTP/",
-            json_body={
-                "MailToAddress": body.get("MailToAddress") or "",
-                "OTPNumber": OTPNumber,
-                "SMSToAddress": body.get("SMSToAddress") or "",
-                "UserID": UserID,
-                "language": body.get("language") or LANGUAGE,
-            },
-            extra_headers={"Content-Type": "application/json"},
-            timeout=20,
-        )
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-
-    data = json_data(r)
-    auth_token = (
-        r.headers.get("Authorization")
-        or r.headers.get("X-Token")
-        or _s(data, "token", "access_token", "accessToken", "jwt")
+@app.route("/liveness-result", methods=["POST"])
+def liveness_result():
+    """Final liveness confirmation. The Regula SDK signs the transaction."""
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة liveness", 400
+    body = request.get_data() or b""
+    s = get_session(uid)
+    _, header = get_client_key(uid)
+    sig = hashlib.sha256(tx.encode() + body).hexdigest().upper()
+    r = s.post(
+        LV_BASE + "/api/v2/liveness",
+        params={"sig": sig, "transactionId": tx},
+        data=body,
+        headers={"X-CLIENT-KEY": header, "Content-Type": None},
+        timeout=180,
     )
-    return jsonify(ok=200 <= r.status_code < 300, status=r.status_code, authToken=auth_token, response=data), r.status_code
-
-@app.post("/api/fetch-nid")
-def api_fetch_nid():
-    body = request.get_json(silent=True) or {}
-    NationalID = body.get("NationalID")
-    UserID = body.get("UserID")
-    if not (NationalID and UserID):
-        return jsonify(ok=False, error="missing NationalID/UserID"), 400
-
     try:
-        r = bank_call(
-            "POST", "/FetchNID_data/",
-            json_body={
-                "UserID": UserID,
-                "UserName": "",
-                "UserFirstName": "",
-                "UserSecondName": "",
-                "UserThirdName": "",
-                "UserFourthName": "",
-                "NationalID": NationalID,
-                "UserMobile": body.get("UserMobile") or "",
-                "UserEmail": body.get("UserEmail") or "",
-                "RequestSource": "OCREngine",
-                "language": body.get("language") or LANGUAGE,
-            },
-            extra_headers={"Content-Type": "application/json"},
-            timeout=20,
-        )
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-    return jsonify(ok=200 <= r.status_code < 300, status=r.status_code, response=json_data(r)), r.status_code
+        j = r.json() if r.text else {}
+    except Exception:
+        j = {"raw": r.text[:400]}
+    return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
 
-@app.post("/api/liveness-check")
-def api_liveness_check():
-    body = request.get_json(silent=True) or {}
-    UserID = body.get("UserID")
-    livevideo = body.get("livevideo")
-    if not (UserID and livevideo):
-        return jsonify(ok=False, error="missing UserID/livevideo"), 400
+@app.route("/face-match", methods=["POST"])
+def face_match():
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة/transaction", 400
+    s = get_session(uid)
+    r = s.post(UA_BASE + "face_match_reg/", json={
+        "UserID": uid,
+        "scrutinydoctype": session.get("scrutinydoctype", ""),
+        "language": "Arabic",
+        "transactionId": tx,
+    }, timeout=60)
+    return r.text, r.status_code
 
-    video_len = len(livevideo) if isinstance(livevideo, str) else 0
-    try:
-        r = bank_call(
-            "POST", "/liveness-check/",
-            json_body={
-                "UserID": UserID,
-                "isios": str(body.get("isios") if body.get("isios") is not None else "false"),
-                "livevideo": livevideo,
-                "scrutinydoctype": body.get("scrutinydoctype") or "SudanNationalIdFront",
-                "language": body.get("language") or LANGUAGE,
-            },
-            extra_headers={"Content-Type": "application/json"},
-            timeout=120,
-        )
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-
-    data = json_data(r)
-    rm = data.get("ResultMessage") if isinstance(data.get("ResultMessage"), dict) else {}
-    liveness_status = rm.get("status") or data.get("status") or None
-    passed = str(liveness_status) == "00"
-    app.logger.info(f"[liveness-check] UserID={UserID} videoLen={video_len} status={liveness_status}")
-    return jsonify(
-        ok=200 <= r.status_code < 300, status=r.status_code,
-        livenessStatus=liveness_status, passed=passed, response=data,
-    ), r.status_code
-
-@app.post("/api/face-match")
-def api_face_match():
-    body = request.get_json(silent=True) or {}
-    UserID = body.get("UserID")
-    if not UserID:
-        return jsonify(ok=False, error="missing UserID"), 400
-
-    try:
-        r = bank_call(
-            "POST", "/face-match/",
-            json_body={
-                "UserID": UserID,
-                "scrutinydoctype": body.get("scrutinydoctype") or "SudanNationalIdFront",
-                "language": body.get("language") or LANGUAGE,
-            },
-            extra_headers={"Content-Type": "application/json"},
-            timeout=60,
-        )
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-
-    data = json_data(r)
-    rm = data.get("ResultMessage") if isinstance(data.get("ResultMessage"), dict) else {}
-    fm_status = rm.get("status") or data.get("status") or None
-    passed = str(fm_status) == "00"
-    result = rm.get("result") if isinstance(rm.get("result"), dict) else {}
-    fvconfidence = result.get("fvconfidence")
-    fvstatus = result.get("fvstatus")
-    app.logger.info(f"[face-match] UserID={UserID} status={fm_status} fvconfidence={fvconfidence} fvstatus={fvstatus}")
-    return jsonify(
-        ok=200 <= r.status_code < 300, status=r.status_code,
-        faceMatchStatus=fm_status, passed=passed,
-        fvconfidence=fvconfidence, fvstatus=fvstatus, response=data,
-    ), r.status_code
-
-@app.post("/api/upload-multiple")
-def api_upload_multiple():
-    body = request.get_json(silent=True) or {}
-    UserID = body.get("UserID")
-    data_obj = body.get("data")
-    if not (UserID and data_obj):
-        return jsonify(ok=False, error="missing UserID/data"), 400
-
-    keys = list(data_obj.keys())
-    sizes = {k: len(str(data_obj[k] or "")) for k in keys}
-    app.logger.info(f"[upload-multiple] UserID={UserID} keys={keys} sizes={sizes}")
-
-    try:
-        r = bank_call(
-            "POST", "/upload-multiple/",
-            json_body={"UserID": UserID, "language": body.get("language") or LANGUAGE, "data": data_obj},
-            extra_headers={"Content-Type": "application/json"},
-            timeout=120,
-        )
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-    return jsonify(ok=200 <= r.status_code < 300, status=r.status_code, response=json_data(r)), r.status_code
-
-@app.post("/api/create-account")
-def api_create_account():
-    body = request.get_json(silent=True) or {}
-    UserID = body.get("UserID")
-    formjson = body.get("formjson")
-    if not (UserID and formjson):
-        return jsonify(ok=False, error="missing UserID/formjson"), 400
-
-    try:
-        r = bank_call(
-            "POST", "/create-customer-account/",
-            json_body={"UserID": UserID, "language": body.get("language") or LANGUAGE, "formjson": formjson},
-            extra_headers={"Content-Type": "application/json"},
-            timeout=60,
-        )
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-    return jsonify(ok=200 <= r.status_code < 300, status=r.status_code, response=json_data(r)), r.status_code
-
-@app.get("/api/uqudo-token")
-def api_uqudo_token():
-    try:
-        r = bank_call("GET", "/uqudo_auth_token/", timeout=15)
-    except requests.RequestException as e:
-        return jsonify(ok=False, error=str(e)), 502
-    return jsonify(ok=200 <= r.status_code < 300, status=r.status_code, response=json_data(r)), r.status_code
+@app.route("/fetch-result", methods=["POST"])
+def fetch_result():
+    uid = session.get("user_id")
+    if not uid:
+        return jsonify({"error": "no session"}), 400
+    s = get_session(uid)
+    r = s.post(UA_BASE + "fetch-result/", json={"UserID": uid, "language": "Arabic"}, timeout=30)
+    j = r.json()
+    res = j.get("ResultMessage", {}).get("result", {}) or {}
+    session["fetch_result"] = res
+    session["liveness_ok"] = res.get("SUDANPASSPORT - livenessStatus") == "True"
+    session["fvstatus"] = bool(res.get("SUDANPASSPORT - fvstatus"))
+    session["fvconfidence"] = res.get("SUDANPASSPORT - fvconfidence")
+    return jsonify({
+        "fvstatus": session["fvstatus"],
+        "fvconfidence": session["fvconfidence"],
+        "liveness_ok": session["liveness_ok"],
+        "raw": res,
+    })
 
 # ═══════════════════════════════════════════════════════════════════════
-# pages (inline)
+# pages
 # ═══════════════════════════════════════════════════════════════════════
-STYLE = r"""
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body { font-family: "Cairo", "Tajawal", system-ui, sans-serif; background: #f5f5f0; color: #333; direction: rtl; min-height: 100vh; display: flex; flex-direction: column; }
-.header { background: #fff; padding: 12px 20px; display: flex; align-items: center; gap: 14px; border-bottom: 4px solid #1e7a3c; }
-.header .title { font-size: 1rem; font-weight: 700; color: #1e7a3c; line-height: 1.3; }
-.header .title small { display: block; font-size: .65rem; font-weight: 400; color: #888; }
-.main { flex: 1; padding: 20px; max-width: 900px; margin: 0 auto; width: 100%; }
-.card { background: #fff; border-radius: 6px; padding: 24px; box-shadow: 0 2px 8px rgba(0,0,0,.06); }
-.welcome { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; }
-.welcome h1 { font-size: 1.15rem; color: #333; line-height: 1.6; font-weight: 700; }
-.flow { display: grid; grid-template-columns: 220px 1fr; gap: 20px; align-items: start; }
-@media (max-width: 720px) { .flow { grid-template-columns: 1fr; } }
-.steps { display: flex; flex-direction: column; gap: 14px; }
-.step-item { display: flex; gap: 10px; align-items: flex-start; font-size: .8rem; color: #aaa; }
-.step-item .num { width: 30px; height: 30px; border-radius: 50%; background: #b5b5b5; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .8rem; flex-shrink: 0; }
-.step-item.active .num, .step-item.done .num { background: #c9a227; }
-.step-item.active .title { color: #c9a227; }
-.step-item .title { font-weight: 700; color: #666; margin-bottom: 2px; }
-.step-item .desc { font-size: .7rem; color: #aaa; }
-label.field { display: block; margin-top: 16px; font-size: .85rem; font-weight: 600; color: #555; }
-label.field .req { color: #d9534f; margin-right: 4px; }
-input, select, textarea { width: 100%; padding: 12px 14px; border: 1px solid #ddd; border-radius: 6px; font-size: 1rem; font-family: inherit; background: #fafaf5; color: #333; margin-top: 6px; }
-input:focus, select:focus, textarea:focus { outline: none; border-color: #c9a227; }
-.radio-group { display: flex; gap: 24px; margin-top: 8px; }
-.radio-group label { display: flex; align-items: center; gap: 6px; font-size: .9rem; cursor: pointer; }
-.radio-group input[type=radio] { width: auto; margin: 0; accent-color: #c9a227; }
-.captcha-row { display: flex; gap: 10px; align-items: center; }
-.captcha-row img { height: 48px; border-radius: 4px; background: #fff; border: 1px solid #ddd; }
-.captcha-row input { flex: 1; margin-top: 0; }
-.btn { padding: 12px 32px; border: none; border-radius: 6px; font-size: .95rem; font-weight: 700; cursor: pointer; font-family: inherit; }
-.btn-gold { background: #c9a227; color: #fff; }
-.btn-gold:hover { background: #b8921f; }
-.btn-gold:disabled { opacity: .5; cursor: wait; }
-.btn-gray { background: #b5b5b5; color: #fff; }
-.btn-gray:disabled { opacity: .7; cursor: wait; }
-.btn-green { background: #5cb85c; color: #fff; }
-.actions { display: flex; justify-content: space-between; margin-top: 24px; gap: 12px; }
-.otp-row { display: flex; gap: 8px; justify-content: center; direction: ltr; margin: 20px 0; }
-.otp-row input { width: 48px; height: 56px; text-align: center; font-size: 1.4rem; font-family: monospace; letter-spacing: .1em; background: #fafaf5; }
-.countdown { text-align: center; font-size: .85rem; color: #888; margin: 14px 0; }
-.countdown b { color: #c9a227; }
-.camera-wrap { position: relative; border-radius: 8px; overflow: hidden; background: #000; }
-.camera-wrap video { width: 100%; display: block; }
-.camera-overlay { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
-.camera-frame { border: 4px solid #4caf50; border-radius: 16px; width: 70%; height: 70%; position: relative; }
-.camera-hint { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.6); color: #fff; padding: 8px 16px; border-radius: 20px; font-size: .8rem; text-align: center; direction: rtl; }
-.rec-btn { position: absolute; bottom: 25%; left: 50%; transform: translateX(-50%); width: 64px; height: 64px; border-radius: 50%; background: #fff; border: 4px solid #d9534f; cursor: pointer; pointer-events: auto; }
-.rec-btn::after { content: ''; position: absolute; inset: 8px; border-radius: 50%; background: #d9534f; }
-.selfie-prep { text-align: center; padding: 20px; }
-.selfie-prep h2 { font-size: 1.6rem; font-weight: 800; margin-bottom: 18px; color: #333; }
-.selfie-prep .tip { display: flex; gap: 10px; align-items: center; justify-content: flex-start; background: #f9f9f4; padding: 12px 16px; border-radius: 8px; margin: 8px 0; font-size: .85rem; }
-.selfie-prep .tip .icon { font-size: 1.4rem; }
-.selfie-prep .tip .ok { color: #4caf50; font-weight: 700; margin-right: auto; }
-.loading-screen { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 60vh; text-align: center; gap: 20px; padding: 40px 20px; }
-.loading-screen h3 { font-size: 1.05rem; color: #c9a227; font-weight: 700; }
-.loading-screen .dots { display: flex; gap: 8px; }
-.loading-screen .dot { width: 10px; height: 10px; border-radius: 50%; background: #ddd; }
-.loading-screen .dot.active { background: #4caf50; }
-.upload-box { border: 2px dashed #ccc; border-radius: 8px; padding: 30px; text-align: center; margin: 12px 0; background: #fafaf5; cursor: pointer; }
-.upload-box .icon { font-size: 3rem; color: #5cb85c; }
-.upload-box small { display: block; color: #888; font-size: .75rem; margin-top: 8px; }
-.upload-box input { display: none; }
-.footer { background: #c9a227; color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; font-size: .75rem; margin-top: auto; }
-.footer a { color: #fff; text-decoration: none; margin-left: 16px; }
-.status { margin-top: 14px; font-size: .85rem; color: #c9a227; font-weight: 600; }
-.status.err { color: #d9534f; }
-pre { background: #f0f0ea; padding: 10px; border-radius: 6px; font-size: .72rem; max-height: 200px; overflow: auto; direction: ltr; text-align: left; margin-top: 10px; }
-.match-badge { background: #e8f5e9; color: #2e7d32; padding: 6px 12px; border-radius: 6px; font-size: .8rem; font-weight: 700; display: inline-block; margin-bottom: 10px; }
-"""
+@app.get("/")
+def page_index():
+    return Response(PAGE, mimetype="text/html")
 
-INDEX_HTML = r"""<!DOCTYPE html>
+PAGE = r"""<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>بنك الخرطوم — فتح حساب إلكتروني</title>
-  <style>__STYLE__</style>
+  <script src="https://faceapi.regulaforensics.com/static/js/regula-faceliveness.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: "Cairo", "Tajawal", system-ui, sans-serif; background: #f5f5f0; color: #333; direction: rtl; min-height: 100vh; display: flex; flex-direction: column; }
+    .header { background: #fff; padding: 12px 20px; display: flex; align-items: center; gap: 14px; border-bottom: 4px solid #1e7a3c; }
+    .header .title { font-size: 1rem; font-weight: 700; color: #1e7a3c; line-height: 1.3; }
+    .header .title small { display: block; font-size: .65rem; font-weight: 400; color: #888; }
+    .main { flex: 1; padding: 20px; max-width: 900px; margin: 0 auto; width: 100%; }
+    .card { background: #fff; border-radius: 6px; padding: 24px; box-shadow: 0 2px 8px rgba(0,0,0,.06); }
+    .flow { display: grid; grid-template-columns: 220px 1fr; gap: 20px; align-items: start; }
+    @media (max-width: 720px) { .flow { grid-template-columns: 1fr; } }
+    .steps { display: flex; flex-direction: column; gap: 14px; }
+    .step-item { display: flex; gap: 10px; align-items: flex-start; font-size: .8rem; color: #aaa; }
+    .step-item .num { width: 30px; height: 30px; border-radius: 50%; background: #b5b5b5; color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: .8rem; flex-shrink: 0; }
+    .step-item.active .num, .step-item.done .num { background: #c9a227; }
+    .step-item.active .title { color: #c9a227; }
+    .step-item .title { font-weight: 700; color: #666; margin-bottom: 2px; }
+    label.field { display: block; margin-top: 16px; font-size: .85rem; font-weight: 600; color: #555; }
+    label.field .req { color: #d9534f; margin-right: 4px; }
+    input, select { width: 100%; padding: 12px 14px; border: 1px solid #ddd; border-radius: 6px; font-size: 1rem; background: #fafaf5; color: #333; margin-top: 6px; }
+    input:focus, select:focus { outline: none; border-color: #c9a227; }
+    .btn { padding: 12px 32px; border: none; border-radius: 6px; font-size: .95rem; font-weight: 700; cursor: pointer; }
+    .btn-gold { background: #c9a227; color: #fff; }
+    .btn-gray { background: #b5b5b5; color: #fff; }
+    .actions { display: flex; justify-content: space-between; margin-top: 24px; gap: 12px; }
+    .status { margin-top: 14px; font-size: .85rem; color: #c9a227; font-weight: 600; }
+    .status.err { color: #d9534f; }
+    .otp-row { display: flex; gap: 8px; justify-content: center; direction: ltr; margin: 20px 0; }
+    .otp-row input { width: 48px; height: 56px; text-align: center; font-size: 1.4rem; font-family: monospace; }
+    #liveness-container { width: 100%; min-height: 400px; border-radius: 8px; overflow: hidden; margin-top: 14px; }
+    .loading-screen { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 40vh; gap: 20px; }
+    pre { background: #f0f0ea; padding: 10px; border-radius: 6px; font-size: .72rem; max-height: 200px; overflow: auto; direction: ltr; text-align: left; margin-top: 10px; }
+    .footer { background: #c9a227; color: #fff; padding: 10px 20px; display: flex; justify-content: space-between; font-size: .75rem; margin-top: auto; }
+  </style>
 </head>
 <body>
   <header class="header"><div class="title">بنك الخرطوم <small>Bank of Khartoum</small></div></header>
-  <main class=
+  <main class="main">
+    <div class="card">
+      <div class="flow">
+        <aside class="steps" id="stepsList"></aside>
+        <section id="stepContent"></section>
+      </div>
+    </div>
+  </main>
+  <footer class="footer"><div>© BOK 2024</div></footer>
+
+  <script>
+    const state = { step: 1, userId: '' };
+    const $ = id => document.getElementById(id);
+    function h(tag, attrs, ...kids) {
+      const el = document.createElement(tag);
+      if (attrs) Object.entries(attrs).forEach(([k,v]) => {
+        if (k === 'class') el.className = v;
+        else if (k === 'html') el.innerHTML = v;
+        else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+        else el.setAttribute(k, v);
+      });
+      kids.flat().forEach(k => el.append(k && k.nodeType ? k : document.createTextNode(k)));
+      return el;
+    }
+    const STEPS = [
+      { n:1, title:'تفاصيل أساسية' }, { n:2, title:'OTP' },
+      { n:3, title:'إثبات الشخصية' }, { n:4, title:'فيديو مباشر' },
+      { n:5, title:'استمارة البنك' }
+    ];
+    function renderSteps() {
+      const list = $('stepsList'); list.innerHTML = '';
+      STEPS.forEach(s => {
+        const cls = s.n < state.step ? 'done' : s.n === state.step ? 'active' : '';
+        list.append(h('div', { class:`step-item ${cls}` },
+          h('div', { class:'num', html: s.n < state.step ? '✓' : s.n }),
+          h('div', { class:'title' }, s.title)));
+      });
+    }
+    function goStep(n) {
+      state.step = n; renderSteps();
+      const content = $('stepContent'); content.innerHTML = '';
+      [step1, step2, step3, step4, step5][n-1](content);
+    }
+
+    // STEP 1
+    function step1(root) {
+      root.append(
+        h('h3', { style:'color:#c9a227;margin-bottom:10px' }, 'تفاصيل أساسية'),
+        h('label', { class:'field' }, h('span', { class:'req' }, '*'), 'رقم الموبايل'),
+        h('input', { id:'mobile', type:'tel', placeholder:'249116043926' }),
+        h('label', { class:'field' }, h('span', { class:'req' }, '*'), 'البريد الإلكتروني'),
+        h('input', { id:'email', type:'email' }),
+        h('div', { class:'actions' }, h('button', { class:'btn btn-gold', onclick:submitStep1, type:'button' }, 'التالي')),
+        h('div', { id:'status1', class:'status' })
+      );
+    }
+    async function submitStep1() {
+      const mobile = $('mobile').value.trim(), email = $('email').value.trim();
+      if (!mobile || !email) return setStatus1('املأ الحقول', true);
+      setStatus1('جاري التسجيل...');
+      const r = await fetch('/register', { method:'POST', headers:{ 'Content-Type':'application/x-www-form-urlencoded' }, body:`mobile=${encodeURIComponent(mobile)}&email=${encodeURIComponent(email)}` });
+      const t = await r.text();
+      if (!r.ok) return setStatus1('فشل: ' + t, true);
+      try { state.userId = JSON.parse(t).UserId; } catch(e){}
+      setStatus1('تم'); goStep(2);
+    }
+    function setStatus1(msg, err=false) { $('status1').textContent = msg; $('status1').className = 'status' + (err ? ' err' : ''); }
+
+    // STEP 2
+    function step2(root) {
+      root.append(
+        h('h3', { style:'color:#c9a227;margin-bottom:10px' }, 'OTP'),
+        h('div', { class:'otp-row', id:'otpRow' }, [...Array(6)].map(()=>h('input', { type:'text', maxlength:'1' }))),
+        h('div', { class:'actions' }, h('button', { class:'btn btn-gold', onclick:submitStep2, type:'button' }, 'التالي')),
+        h('div', { id:'status2', class:'status' })
+      );
+    }
+    async function submitStep2() {
+      const otp = Array.from($('otpRow').querySelectorAll('input')).map(i=>i.value).join('');
+      if (otp.length < 6) return setStatus2('أدخل 6 أرقام', true);
+      const r = await fetch('/otp', { method:'POST', headers:{ 'Content-Type':'application/x-www-form-urlencoded' }, body:`otp=${otp}` });
+      const t = await r.text();
+      if (!r.ok) return setStatus2('فشل: ' + t.slice(0,200), true);
+      setStatus2('تم'); goStep(3);
+    }
+    function setStatus2(msg, err=false) { $('status2').textContent = msg; $('status2').className = 'status' + (err ? ' err' : ''); }
+
+    // STEP 3
+    function step3(root) {
+      root.append(
