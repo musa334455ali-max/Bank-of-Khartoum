@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding with Regula FaceLiveness
+# app.py — Bank of Khartoum onboarding with Regula FaceLiveness web component
 # lang: Python, file: app.py, target: Python 3.10+
 # build: pip install -r requirements.txt && gunicorn app:app
 from __future__ import annotations
@@ -24,16 +24,9 @@ try:
 except Exception:
     _HAS_ECDSA = False
 
-try:
-    import pillow_heif
-    pillow_heif.register_heif_opener()
-    _HAS_HEIF = True
-except Exception:
-    _HAS_HEIF = False
-
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "bok-2026-change-this-secret-key")
-app.config["MAX_CONTENT_LENGTH"] = 128 * 1024 * 1024
+app.config["MAX_CONTENT_LENGTH"] = 256 * 1024 * 1024
 app.config["JSON_AS_ASCII"] = False
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "1") == "1"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
@@ -136,12 +129,7 @@ def compress_image_b64(b64, max_side=1280, q=85):
             img = img.resize((int(w * r), int(h * r)), Image.LANCZOS)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=q, optimize=True)
-        out = base64.b64encode(buf.getvalue()).decode("ascii")
-        if len(out) > 3 * 1024 * 1024:
-            buf = io.BytesIO()
-            img.save(buf, format="JPEG", quality=65, optimize=True)
-            out = base64.b64encode(buf.getvalue()).decode("ascii")
-        return out
+        return base64.b64encode(buf.getvalue()).decode("ascii")
     except Exception:
         return b64
 
@@ -179,11 +167,8 @@ def empty_payload(uid):
         "US Transfer", "US Power of Attorney",
     ]
     return {
-        "UserID": uid,
-        "language": "Arabic",
-        "formjson": {
-            "customerdetails": [{"Question": q, "Answer": ""} for q in qs]
-        },
+        "UserID": uid, "language": "Arabic",
+        "formjson": {"customerdetails": [{"Question": q, "Answer": ""} for q in qs]},
         "Signature": "",
     }
 
@@ -239,8 +224,7 @@ def server_form_values():
         "issue_place": place, "birth_country": pob, "nationality": nat,
         "marital": pick("SUDANPASSPORT - MaritalStatus", "marital"),
         "employer": d.get("employer", ""),
-        "account_type": pick("SUDANPASSPORT - AccountType", "account_type",
-                             default="حساب توفير/ إدخاري"),
+        "account_type": pick("SUDANPASSPORT - AccountType", "account_type", default="حساب توفير/ إدخاري"),
         "branch": pick("SUDANPASSPORT - Branch", "branch", default="الرميلة"),
         "_full_ar": full_ar, "_mother_ar": mother_ar,
         "_address": address, "_gender": gender_ar,
@@ -255,7 +239,7 @@ def server_form_values():
 
 @app.errorhandler(413)
 def on_413(e):
-    return json.dumps({"stage": "flask-limit", "error": "الطلب تعدّى حد Flask (128MB)"}, ensure_ascii=False), 413
+    return json.dumps({"stage": "flask-limit", "error": "الطلب تعدّى حد Flask"}, ensure_ascii=False), 413
 
 
 _INDEX_HTML = r"""<!DOCTYPE html>
@@ -264,6 +248,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>مرحبا بك في خدمة فتح الحسابات الالكترونية من بنك الخرطوم</title>
+<script src="https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js"></script>
 <style>
 :root{--g:#b4932f;--gd:#9a7c25;--gr:#4e9f3d;--bg:#fbfaf6;--tx:#2b2b2b;--mu:#7b7b7b;--bd:#e7e2d4;--rd:#c0392b;--fd:#fdfbf3}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -320,12 +305,16 @@ body{display:flex;flex-direction:column;min-height:100vh;max-width:480px;margin:
 .selfie h3{font-size:18px;font-weight:800;color:#1f2d16;margin:0 0 12px}
 .selfie .s{font-size:13px;color:#5c5c5c;font-weight:700;margin-bottom:12px}
 .rules{text-align:right;max-width:260px;margin:10px auto 16px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:#333}
-.cam{position:relative;background:#000;border-radius:12px;overflow:hidden;margin-top:10px}
-.cam video{width:100%;display:block;background:#000}
-.cam .fr{position:absolute;inset:14px;border:3px solid #4e9f3d;border-radius:16px;pointer-events:none;background:radial-gradient(circle at center, transparent 55%, rgba(0,0,0,.35) 76%)}
-.cam .hint{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);background:rgba(0,0,0,.65);color:#fff;padding:6px 12px;border-radius:10px;font-size:12px}
-.rec{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:58px;height:58px;border-radius:50%;border:3px solid #fff;background:rgba(200,50,50,.85);display:flex;align-items:center;justify-content:center;cursor:pointer}
-.rec .sq{width:22px;height:22px;border-radius:4px;background:#fff}
+/* Regula web component container */
+.regula-box{background:#fff;border:1px solid var(--bd);border-radius:12px;overflow:hidden;min-height:420px;position:relative}
+.regula-box face-liveness,
+.regula-box div[class*="face"],
+.regula-box div[class*="liveness"]{width:100% !important}
+.msg{padding:10px 12px;border-radius:6px;font-size:12.5px;margin:10px 0;word-break:break-word}
+.msg.ok{background:#eaf5e7;color:#2f7c1f;border:1px solid #c9e2c1}
+.msg.err{background:#fdecea;color:#a11;border:1px solid #f4c5c0}
+.msg.info{background:#eaf2fb;color:#1d4f86;border:1px solid #c7dbf3}
+.msg.warn{background:#fff8e5;color:#8a6d1f;border:1px solid #f3e2b3}
 .drop{border:2px dashed #c9c2ae;border-radius:10px;padding:26px 14px;text-align:center;background:#fff;cursor:pointer;transition:.15s}
 .drop:hover{border-color:var(--g);background:#fdfbf3}
 .drop .ic{width:44px;height:44px;margin:0 auto 8px;border-radius:10px;background:#eaf5e7;color:#3d8a2e;display:flex;align-items:center;justify-content:center;font-size:22px}
@@ -336,11 +325,6 @@ body{display:flex;flex-direction:column;min-height:100vh;max-width:480px;margin:
 .fp .r{display:flex;justify-content:space-between;font-size:12px;color:#444;margin-bottom:6px}
 .fp .bar{height:5px;background:var(--bd);border-radius:3px;overflow:hidden}
 .fp .bar>i{display:block;height:100%;background:#2a75bb;width:0%;transition:width .2s}
-.msg{padding:10px 12px;border-radius:6px;font-size:12.5px;margin:10px 0;word-break:break-word}
-.msg.ok{background:#eaf5e7;color:#2f7c1f;border:1px solid #c9e2c1}
-.msg.err{background:#fdecea;color:#a11;border:1px solid #f4c5c0}
-.msg.info{background:#eaf2fb;color:#1d4f86;border:1px solid #c7dbf3}
-.msg.warn{background:#fff8e5;color:#8a6d1f;border:1px solid #f3e2b3}
 .foot{margin-top:auto;background:var(--g);color:#fff;padding:10px 14px;font-size:11.5px;display:flex;justify-content:space-between;align-items:center}
 .foot a{color:#fff;text-decoration:none;margin-left:14px}
 .load{position:fixed;inset:0;background:rgba(255,255,255,.92);display:none;flex-direction:column;align-items:center;justify-content:center;z-index:999}
@@ -388,7 +372,7 @@ const S={
   user:{uid:null,mobile:'',email:''},
   kycMethod:'nid', nid:'',
   ocr:null, fvstatus:false, fvconfidence:null, liveness_ok:false,
-  livenessTx:null, streams:null, recorder:null,
+  livenessTx:null, livenessSid:null, livenessTag:'liveness_default',
   otpTimer:null, otpSeconds:60,
   signatureFile:null, livenessBlob:null
 };
@@ -407,7 +391,6 @@ function setProgress(){
   });
 }
 function goPrev(){
-  if (S.streams) { S.streams.getTracks().forEach(t=>t.stop()); S.streams = null; }
   clearInterval(S.otpTimer);
   S.step = Math.max(1, S.step - 1);
   render();
@@ -580,79 +563,112 @@ function fileToB64(file, maxSide = 1280, q = 0.85){
   });
 }
 
-/* ══════════ 4 ══════════ */
+/* ══════════ 4 — Regula FaceLiveness Web Component ══════════ */
+let _regulaMounted = false;
+
 function renderStep4(){
+  _regulaMounted = false;
   $('panel').innerHTML = `
     <h2>فيديو مباشر</h2>
     <p class="sub">التحقق من الوجه عبر فيديو سيلفي مباشر.</p>
-    <div id="selfieIntro" class="selfie">
-      <h3>وقت السيلفي!</h3>
-      <div class="s">استعد</div>
-      <div class="rules">
-        <div>✓ إضاءة جيدة.</div>
-        <div>✓ لا توجد زينات: نظارات، قناع، قبعة.</div>
-        <div>✓ الكاميرا على مستوى العينين.</div>
-      </div>
-      <button class="btn bg" style="width:100%" onclick="startLiveness()">لنبدأ</button>
-    </div>
-    <div id="camWrap" style="display:none">
-      <div class="cam">
-        <video id="camPrev" autoplay muted playsinline></video>
-        <div class="fr"></div>
-        <div class="hint">لا يوجد تركيز الكاميرا</div>
-        <div class="rec" id="recBtn" style="display:none" onclick="stopRec()"><div class="sq"></div></div>
-      </div>
-      <div class="msg" id="m4"></div>
-      <div class="btns">
-        <button class="btn bgh" onclick="goPrev()">خطوة سابقة</button>
-        <button class="btn bg" id="btnRec" style="display:none" onclick="startRec()">تسجيل</button>
-      </div>
+    <div id="regulaWrap"></div>
+    <div class="msg" id="m4"></div>
+    <div class="btns">
+      <button class="btn bgh" onclick="goPrev()">خطوة سابقة</button>
     </div>`;
+  mountRegula();
 }
-async function startLiveness(){
-  show('جارٍ بدء Liveness...');
+
+async function mountRegula(){
+  const wrap = $('regulaWrap');
+  if (!wrap) return;
+  show('جارٍ تهيئة Liveness...');
+  let j = null;
   try {
     const r = await fetch('/liveness-start', {method:'POST', credentials:'same-origin'});
-    const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
+    const t = await r.text();
+    try { j = JSON.parse(t); } catch {}
     if (!r.ok || !j?.transactionId) {
-      $('selfieIntro').insertAdjacentHTML('beforeend', `<div class="msg err">${esc(j?.error || t.slice(0,200))}</div>`);
+      wrap.innerHTML = `<div class="msg err">${esc(j?.error || t.slice(0,200))}</div>`;
       return;
     }
-    S.livenessTx = j.transactionId;
-    try {
-      const st = await navigator.mediaDevices.getUserMedia({
-        video:{ facingMode:'user', width:{ideal:720}, height:{ideal:960} }, audio:false
-      });
-      S.streams = st;
-      $('camPrev').srcObject = st;
-      await $('camPrev').play().catch(()=>{});
-    } catch (e) {
-      $('selfieIntro').insertAdjacentHTML('beforeend', `<div class="msg err">فشل فتح الكاميرا: ${esc(e.message)}</div>`);
-      return;
-    }
-    $('selfieIntro').style.display = 'none';
-    $('camWrap').style.display = 'block';
-    $('btnRec').style.display = 'inline-flex';
+  } catch (e) {
+    wrap.innerHTML = `<div class="msg err">فشل الاتصال: ${esc(e.message)}</div>`;
+    return;
   } finally { hide(); }
-}
-function startRec(){
-  if (!S.streams) return;
-  $('btnRec').style.display = 'none';
-  $('recBtn').style.display = 'flex';
-  const chunks = [];
-  try { S.recorder = new MediaRecorder(S.streams, { mimeType:'video/webm;codecs=vp8', videoBitsPerSecond: 800000 }); }
-  catch (e) { S.recorder = new MediaRecorder(S.streams); }
-  S.recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-  S.recorder.onstop = async () => {
-    const blob = new Blob(chunks, { type:'video/webm' });
-    S.livenessBlob = blob;
-    await uploadVideo(blob);
+
+  S.livenessTx = j.transactionId;
+  S.livenessSid = j.sessionId;
+  S.livenessTag = j.tag || 'liveness_default';
+  const serviceUrl = j.serviceUrl || 'https://onlineaccount.bok-sd.com:20443';
+
+  // build the Regula FaceLiveness web component
+  wrap.innerHTML = `
+    <div class="regula-box" id="regulaBox"></div>
+    <div class="btns" style="margin-top:10px">
+      <button class="btn bg" id="btnRegulaStart" style="width:100%">بدء التحقق من الوجه</button>
+    </div>`;
+
+  const box = $('regulaBox');
+
+  // Wait until the custom element is defined
+  const waitReady = async () => {
+    for (let i = 0; i < 40; i++) {
+      if (customElements.get('face-liveness')) return true;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return false;
   };
-  S.recorder.start();
-  setTimeout(stopRec, 6000);
+  const ready = await waitReady();
+  if (!ready) {
+    box.innerHTML = `<div class="msg err">Regula face-liveness غير محمّل — تحقق من الاتصال بالإنترنت.</div>`;
+    return;
+  }
+
+  // Create <face-liveness> and attach onFinish event
+  const el = document.createElement('face-liveness');
+  el.id = 'faceLivenessEl';
+  el.setAttribute('locale', 'ar');
+  el.setAttribute('serviceUrl', serviceUrl);
+  el.setAttribute('transactionId', S.livenessTx);
+  el.setAttribute('tag', S.livenessTag);
+  if (S.livenessSid) el.setAttribute('sessionId', S.livenessSid);
+  el.style.width = '100%';
+  el.style.height = '460px';
+  el.style.display = 'block';
+
+  el.addEventListener('workflow-did-finished', handleRegulaFinish);
+  el.addEventListener('onFinish', handleRegulaFinish);
+  el.addEventListener('finish', handleRegulaFinish);
+
+  box.appendChild(el);
+
+  // manual start button → openRegula
+  $('btnRegulaStart').addEventListener('click', () => {
+    try {
+      if (typeof el.open === 'function') el.open();
+      else el.setAttribute('opened', 'true');
+      $('btnRegulaStart').style.display = 'none';
+    } catch (e) {
+      $('m4').className='msg err'; $('m4').textContent = 'فشل بدء Regula: ' + e.message;
+    }
+  });
+
+  _regulaMounted = true;
 }
-function stopRec(){ if (S.recorder?.state === 'recording') S.recorder.stop(); }
-async function uploadVideo(blob){
+
+async function handleRegulaFinish(e){
+  const detail = e?.detail || e?.target?.response || e?.target?.result || {};
+  const status = detail?.code ?? detail?.status ?? 0;
+  const ok = status === 1 || detail?.status === 'OK' || detail?.success === true;
+  const blob = detail?.video || detail?.blob || detail?.videoBlob || null;
+
+  if (!ok || !blob) {
+    $('m4').className = 'msg warn';
+    $('m4').textContent = 'لم يكتمل التحقق من الوجه — أعد المحاولة.';
+    return;
+  }
+
   show('جارٍ رفع الفيديو...');
   try {
     const r = await fetch('/liveness-video', {
@@ -662,12 +678,17 @@ async function uploadVideo(blob){
     });
     const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
     if (!r.ok) {
-      $('m4').className='msg err'; $('m4').textContent = j?.error || t.slice(0,200);
-      $('btnRec').style.display = 'inline-flex';
+      $('m4').className='msg err';
+      $('m4').textContent = j?.error || t.slice(0,200);
       return;
     }
     show('جارٍ تحليل Liveness...');
-    await fetch('/liveness-result', {method:'POST', credentials:'same-origin'});
+    await fetch('/liveness-result', {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({ detail }),
+      credentials:'same-origin'
+    });
     show('جارٍ Face Match...');
     await fetch('/face-match', {method:'POST', credentials:'same-origin'});
     show('جارٍ جلب النتيجة...');
@@ -678,12 +699,10 @@ async function uploadVideo(blob){
     S.liveness_ok = !!fj.liveness_ok;
     if (fj.raw) S.ocr = fj.raw;
     if (!S.fvstatus) {
-      $('m4').className='msg err';
+      $('m4').className = 'msg err';
       $('m4').textContent = `التحقق من الوجه لم يُقبل (ثقة: ${S.fvconfidence ?? 0}). أعد المحاولة.`;
-      $('btnRec').style.display = 'inline-flex';
       return;
     }
-    if (S.streams) S.streams.getTracks().forEach(t=>t.stop());
     S.step = 5; render();
   } finally { hide(); }
 }
@@ -864,7 +883,6 @@ render();
 
 
 @app.route("/")
-@app.route("/ui")
 def index():
     return Response(_INDEX_HTML, mimetype="text/html; charset=utf-8")
 
@@ -876,8 +894,7 @@ def ping():
 
 @app.route("/healthz")
 def healthz():
-    return jsonify({"ok": True, "ts": int(time.time()),
-                    "heif": _HAS_HEIF, "ecdsa": _HAS_ECDSA})
+    return jsonify({"ok": True, "ts": int(time.time()), "ecdsa": _HAS_ECDSA})
 
 
 @app.route("/register", methods=["POST"])
@@ -1060,8 +1077,12 @@ def liveness_start():
     if pk: session["liveness_pubkey"] = pk
     if pin: session["liveness_pin"] = pin
     return jsonify({
-        "transactionId": tx, "publicKey": pk, "sessionId": sid,
-        "tag": "liveness_default", "serviceUrl": REGULA_BASE, "raw": j,
+        "transactionId": tx,
+        "publicKey": pk,
+        "sessionId": sid,
+        "tag": "liveness_default",
+        "serviceUrl": LV_BASE,
+        "raw": j,
     }), (200 if r.ok else 400)
 
 
@@ -1274,5 +1295,5 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5000"))
     host = os.environ.get("HOST", "0.0.0.0")
     print(f"[*] BOK + Regula bridge on http://{host}:{port}", flush=True)
-    print(f"[*] ecdsa={_HAS_ECDSA} heif={_HAS_HEIF}", flush=True)
+    print(f"[*] ecdsa={_HAS_ECDSA}", flush=True)
     app.run(host=host, port=port, debug=False, threaded=True)
