@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding with Regula FaceLiveness (passive only)
+# app.py — Bank of Khartoum onboarding with Regula FaceLiveness (passive)
 # lang: Python, file: app.py, target: Python 3.10+
 # build: pip install -r requirements.txt && gunicorn app:app
 from __future__ import annotations
@@ -47,7 +47,6 @@ _STATIC_HEADER = (
     '"keyType":"publicKey"}'
 )
 
-# ── persistence on disk (survives Render worker restart) ──
 DATA_DIR = pathlib.Path(os.environ.get("BOK_DATA_DIR", "/tmp"))
 SESS_FILE = DATA_DIR / "bok_sessions.pkl"
 _LOCK = threading.Lock()
@@ -664,8 +663,11 @@ function fileToB64(file, maxSide = 1280, q = 0.85){
   });
 }
 
-/* ══════════ 4 — Regula FaceLiveness (PASSIVE / still-only) ══════════ */
+/* ══════════ 4 — Regula FaceLiveness (PASSIVE) ══════════ */
+let _finishFired = false;
+
 function renderStep4(){
+  _finishFired = false;
   $('panel').innerHTML = `
     <h2>فيديو مباشر</h2>
     <p class="sub">التحقق من الوجه — ابقَ ثابتاً أمام الكاميرا.</p>
@@ -720,14 +722,11 @@ async function mountRegula(){
     return;
   }
 
-  // ── PASSIVE MODE — no gestures ──
   const cfg = {
     serviceUrl: serviceUrl,
     transactionId: S.livenessTx,
     tag: S.livenessTag,
     locale: 'ar',
-
-    // passive only
     livenessType: 'passive',
     scenario: 'Still',
     noChallenges: true,
@@ -736,24 +735,10 @@ async function mountRegula(){
     activeLiveness: false,
     passiveLiveness: true,
     enableChallenges: false,
-
-    // UI
-    showIntro: false,
-    showTips: false,
-    showTutorial: false,
-    showHints: false,
-    skipIntro: true,
-    autoStart: true,
-
-    // limits
-    retryCount: 2,
-    timeout: 15000,
-    attempts: 1,
-
-    // frame
-    frameShape: 'oval',
-    frameColor: '#cde5c4',
-    background: '#ffffff'
+    showIntro: false, showTips: false, showTutorial: false, showHints: false,
+    skipIntro: true, autoStart: true,
+    retryCount: 2, timeout: 15000, attempts: 1,
+    frameShape: 'oval', frameColor: '#cde5c4', background: '#ffffff'
   };
   if (S.livenessSid) cfg.sessionId = S.livenessSid;
 
@@ -764,8 +749,15 @@ async function mountRegula(){
   el.style.display = 'block';
   el.value = cfg;
 
-  ['workflow-did-finished', 'onFinish', 'finish', 'liveness-finished'].forEach(ev =>
-    el.addEventListener(ev, handleRegulaFinish)
+  const finishOnce = async (e) => {
+    if (_finishFired) return;
+    _finishFired = true;
+    await handleRegulaFinish(e || {detail:{status:1}});
+  };
+
+  ['workflow-did-finished', 'onFinish', 'finish', 'liveness-finished',
+   'workflow-finished', 'completed', 'success'].forEach(ev =>
+    el.addEventListener(ev, finishOnce)
   );
 
   $('regulaBox').appendChild(el);
@@ -775,6 +767,28 @@ async function mountRegula(){
       if (typeof el.init === 'function') el.init();
       else if (typeof el.open === 'function') el.open();
     } catch (e) { console.warn('regula init:', e); }
+
+    // DOM observer — يراقب ✅ أخضر
+    try {
+      const root = el.shadowRoot || el;
+      const obs = new MutationObserver(async () => {
+        if (_finishFired) return;
+        const html = (el.shadowRoot ? el.shadowRoot.innerHTML : el.innerHTML) || '';
+        const text = (el.shadowRoot ? el.shadowRoot.textContent : el.textContent) || '';
+        const hasSuccess =
+          html.includes('check') || html.includes('success') || html.includes('done')
+          || html.includes('Complete') || text.includes('نجاح') || text.includes('تم التحقق');
+        if (hasSuccess) {
+          await new Promise(r => setTimeout(r, 800));
+          if (!_finishFired) {
+            _finishFired = true;
+            console.log('[observer] success detected, firing finish');
+            await handleRegulaFinish({ detail: { status: 1 } });
+          }
+        }
+      });
+      obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true });
+    } catch (e) { console.warn('observer attach failed:', e); }
   }, 200);
 
   $('btnRegulaStart').addEventListener('click', async () => {
@@ -790,19 +804,8 @@ async function mountRegula(){
 }
 
 async function handleRegulaFinish(e){
-  console.log('Regula finish event:', e?.detail || e);
-  const detail = e?.detail || e?.target?.response || e?.target?.result || e?.target?.value || {};
-  const status = detail?.status ?? detail?.code ?? 0;
-  const okStatus = status === 1 || detail?.status === 'OK' || detail?.success === true;
-
-  if (!okStatus) {
-    $('m4').className = 'msg warn';
-    $('m4').textContent = 'لم يكتمل التحقق — حاول مرة أخرى.';
-    const btn = $('btnRegulaStart');
-    if (btn) btn.style.display = 'inline-flex';
-    return;
-  }
-
+  console.log('handleRegulaFinish:', e?.detail || e);
+  const detail = e?.detail || e?.target?.response || e?.target?.result || {};
   const blob = detail?.video || detail?.blob || detail?.videoBlob
             || detail?.response?.video || detail?.response?.blob
             || detail?.data?.video || null;
@@ -819,35 +822,58 @@ async function handleRegulaFinish(e){
     }
 
     show('جارٍ تحليل Liveness...');
-    await fetch('/liveness-result', {
+    const lr = await fetch('/liveness-result', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
       body: JSON.stringify({ detail, transactionId: S.livenessTx }),
       credentials:'same-origin'
     });
+    console.log('liveness-result:', lr.status, (await lr.text()).slice(0,300));
 
+    await new Promise(r => setTimeout(r, 2000));
+
+    // face-match مع 5 محاولات
     show('جارٍ Face Match...');
-    const fm = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
-    console.log('face-match resp:', await fm.text());
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const fm = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
+      const fmt = await fm.text();
+      console.log(`face-match #${attempt}:`, fmt.slice(0,300));
+      try {
+        const fmj = JSON.parse(fmt);
+        if (fmj?.ResultMessage?.status === '00') break;
+      } catch {}
+      await new Promise(r => setTimeout(r, 1500));
+    }
 
+    // fetch-result مع 5 محاولات
     show('جارٍ جلب النتيجة...');
-    const fr = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
-    const fj = await fr.json().catch(()=>({}));
-    console.log('fetch-result:', fj);
-    S.fvstatus = !!fj.fvstatus;
-    S.fvconfidence = fj.fvconfidence ?? null;
-    S.liveness_ok = !!fj.liveness_ok;
-    if (fj.raw) S.ocr = fj.raw;
+    let fj = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const fr = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
+      fj = await fr.json().catch(()=>({}));
+      console.log(`fetch-result #${attempt}:`, {
+        fvstatus: fj.fvstatus, conf: fj.fvconfidence, live: fj.liveness_ok
+      });
+      S.fvstatus = !!fj.fvstatus;
+      S.fvconfidence = fj.fvconfidence ?? null;
+      S.liveness_ok = !!fj.liveness_ok;
+      if (fj.raw) S.ocr = fj.raw;
+      if (S.fvstatus) break;
+      await new Promise(r => setTimeout(r, 2000));
+    }
 
     if (!S.fvstatus) {
       $('m4').className = 'msg err';
-      $('m4').textContent = `التحقق لم يُقبل (ثقة: ${S.fvconfidence ?? 0}). أعد المحاولة.`;
+      $('m4').textContent =
+        `التحقق لم يُقبل (ثقة: ${S.fvconfidence ?? 0}). ` +
+        `تأكد من: إضاءة جيدة، وجه واضح، تطابق الشخص مع صورة الجواز.`;
       const btn = $('btnRegulaStart');
       if (btn) btn.style.display = 'inline-flex';
       return;
     }
     S.step = 5; render();
   } catch (err) {
+    console.error('handleRegulaFinish error:', err);
     $('m4').className = 'msg err';
     $('m4').textContent = 'فشل التحقق: ' + err.message;
     const btn = $('btnRegulaStart');
@@ -1203,7 +1229,6 @@ def liveness_start():
     ]
     body = {
         "type": 1, "tag": "", "tenant": None, "env": None,
-        # passive mode — no challenges
         "livenessType": "passive",
         "challenge": [],
         "noChallenges": True,
@@ -1292,34 +1317,82 @@ def liveness_result():
 def face_match():
     uid = session.get("user_id"); tx = session.get("liveness_tx")
     if not uid or not tx:
-        return "لا توجد جلسة/transaction", 400
-    doctype = session.get("scrutinydoctype", "")
-    if not doctype and session.get("kyc_method") == "passport":
-        doctype = "SudanPassport"
+        return json.dumps({"error": "no session or tx",
+                           "uid": bool(uid), "tx": bool(tx)}, ensure_ascii=False), 400
+
+    doctype = session.get("scrutinydoctype") or ""
     if not doctype:
-        doctype = "SudanNationalIdFront"
+        if session.get("kyc_method") == "passport":
+            doctype = "SudanPassport"
+        else:
+            doctype = "SudanNationalIdFront"
+
     s = get_session(uid)
-    r = s.post(UA_BASE + "face_match_reg/", json={
-        "UserID": uid, "scrutinydoctype": doctype,
-        "language": "Arabic", "transactionId": tx,
-    }, timeout=60)
+    req_body = {
+        "UserID": uid,
+        "scrutinydoctype": doctype,
+        "language": "Arabic",
+        "transactionId": tx,
+    }
+    log("face-match req:", json.dumps(req_body, ensure_ascii=False))
+    r = s.post(UA_BASE + "face_match_reg/", json=req_body, timeout=60)
+    try:
+        j = r.json()
+    except Exception:
+        log(f"face-match non-json: {r.status_code} {r.text[:300]}")
+        return json.dumps({"error": "non-json", "status": r.status_code,
+                           "raw": r.text[:400]}, ensure_ascii=False), 400
+
+    log(f"face-match resp: {json.dumps(j, ensure_ascii=False)[:400]}")
+
+    rm = j.get("ResultMessage", {}) or {}
+    result = rm.get("result") or {}
+    if isinstance(result, dict):
+        if "SUDANPASSPORT - fvstatus" in result:
+            session["fvstatus"] = bool(result.get("SUDANPASSPORT - fvstatus"))
+        if "SUDANPASSPORT - fvconfidence" in result:
+            session["fvconfidence"] = result.get("SUDANPASSPORT - fvconfidence")
+
     _save_cookies(uid, s)
-    return jresp(r)
+    return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
 
 
 @app.route("/fetch-result", methods=["POST"])
 def fetch_result():
     uid = session.get("user_id")
     if not uid:
-        return jsonify({"error": "no session"}), 400
+        return json.dumps({"error": "no session"}), 400
     s = get_session(uid)
-    r = s.post(UA_BASE + "fetch-result/", json={"UserID": uid, "language": "Arabic"}, timeout=30)
-    j = r.json()
+    r = s.post(UA_BASE + "fetch-result/",
+               json={"UserID": uid, "language": "Arabic"}, timeout=30)
+    try:
+        j = r.json()
+    except Exception:
+        return json.dumps({"error": "non-json", "raw": r.text[:400]}), 400
+
     res = j.get("ResultMessage", {}).get("result", {}) or {}
+    log("fetch-result:", json.dumps(res, ensure_ascii=False)[:600])
+
+    def pickf(*keys):
+        for k in keys:
+            if k in res:
+                return res[k]
+        return None
+
+    fv_status_raw = pickf("SUDANPASSPORT - fvstatus", "fvstatus", "FVStatus")
+    fv_conf_raw = pickf("SUDANPASSPORT - fvconfidence", "fvconfidence", "FVConfidence")
+    live_raw = pickf("SUDANPASSPORT - livenessStatus", "livenessStatus", "LivenessStatus")
+
+    if isinstance(fv_status_raw, str):
+        fvstatus = fv_status_raw.lower() in ("true", "1", "yes", "نعم")
+    else:
+        fvstatus = bool(fv_status_raw)
+
     session["fetch_result"] = res
-    session["liveness_ok"] = res.get("SUDANPASSPORT - livenessStatus") == "True"
-    session["fvstatus"] = bool(res.get("SUDANPASSPORT - fvstatus"))
-    session["fvconfidence"] = res.get("SUDANPASSPORT - fvconfidence")
+    session["fvstatus"] = fvstatus
+    session["fvconfidence"] = fv_conf_raw
+    session["liveness_ok"] = str(live_raw).lower() in ("true", "1")
+
     _save_cookies(uid, s)
     return jsonify({
         "fvstatus": session["fvstatus"],
