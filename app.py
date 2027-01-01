@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding with Regula FaceLiveness web component
+# app.py — Bank of Khartoum onboarding with Regula FaceLiveness
 
 import base64
 import hashlib
@@ -35,6 +35,7 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 BASE = "https://onlineaccount.bok-sd.com"
 UA_BASE = "https://onlineaccount.bok-sd.com:18443/"
 LV_BASE = "https://onlineaccount.bok-sd.com:20443"
+REGULA_BASE = "https://faceapi.regulaforensics.com"
 
 _STATIC_HEADER = (
     '{"buffer":"BAhINMphybWPjFhUdgfrsZJ1GwHis/wa4ZRmfJDq+63orENErsr'
@@ -45,6 +46,7 @@ _STATIC_HEADER = (
 _SESSIONS = {}
 _CLIENT_KEYS = {}
 _VIDEO_RAW = {}
+_REGULA_TX = {}
 
 
 def log(*a):
@@ -166,13 +168,10 @@ def empty_payload(uid):
 
 
 def server_form_values():
-    uid = session.get("user_id")
     ocr = session.get("fetch_result") or session.get("ocr") or {}
     d = session.get("details") or {}
-
     en_raw = (ocr.get("SUDANPASSPORT - EnglishName") or "").strip()
-    en_parts = en_raw.split() if en_raw else []
-    en_parts += [""] * (4 - len(en_parts))
+    en_parts = (en_raw.split() if en_raw else []) + [""] * 4
 
     def pick(*keys, default=""):
         for k in keys:
@@ -225,11 +224,8 @@ def register():
         return "فشل الكابتشا", 400
     token = cap["ResultMessage"]["captcha_token"]
     r = s.post(UA_BASE + "new-user-details/", json={
-        "MobileNumber": mobile,
-        "email": email,
-        "captcha": decode_captcha(token),
-        "language": "Arabic",
-        "token": token,
+        "MobileNumber": mobile, "email": email,
+        "captcha": decode_captcha(token), "language": "Arabic", "token": token,
     }, timeout=30)
     j = r.json()
     if j.get("ResultMessage", {}).get("status") != "00":
@@ -252,8 +248,7 @@ def otp():
         "MailToAddress": session.get("email", ""),
         "OTPNumber": code,
         "SMSToAddress": session.get("mobile", ""),
-        "UserID": uid,
-        "language": "Arabic",
+        "UserID": uid, "language": "Arabic",
     }, timeout=30)
     return jresp(r)
 
@@ -276,8 +271,7 @@ def kyc():
         "NationalID": nid,
         "UserMobile": normalize_mobile(session.get("mobile", "")),
         "UserEmail": session.get("email", ""),
-        "RequestSource": "OCREngine",
-        "language": "Arabic",
+        "RequestSource": "OCREngine", "language": "Arabic",
     }, timeout=30)
     j = r.json()
     if j.get("ResultMessage", {}).get("status") == "00":
@@ -302,8 +296,7 @@ def kyc_passport_b64():
     session["scrutinydoctype"] = "جواز سفر"
     s = get_session(uid)
     r = s.post(UA_BASE + "upload-multiple/", json={
-        "UserID": uid, "language": "Arabic",
-        "data": {"SudanPassport": b64},
+        "UserID": uid, "language": "Arabic", "data": {"SudanPassport": b64},
     }, timeout=60)
     if r.status_code == 413:
         return "الصورة كبيرة", 413
@@ -322,8 +315,6 @@ def kyc_passport_b64():
     ok = j2.get("ResultMessage", {}).get("status") == "00"
     return json.dumps({"upload": j, "ocr": j2}, ensure_ascii=False, indent=2), (200 if ok else 400)
 
-
-# ---- Regula FaceLiveness start ----
 
 @app.route("/liveness-start", methods=["POST"])
 def liveness_start():
@@ -374,9 +365,75 @@ def liveness_start():
         "publicKey": pk,
         "sessionId": sid,
         "tag": "liveness_default",
-        "serviceUrl": LV_BASE,
+        "serviceUrl": REGULA_BASE,
         "raw": j,
     }), (200 if r.ok else 400)
+
+
+@app.route("/liveness-video", methods=["POST"])
+def liveness_video():
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة liveness", 400
+    raw = request.get_data()
+    if not raw:
+        vf = request.files.get("video")
+        if vf:
+            raw = vf.read()
+    if not raw:
+        return "لا يوجد فيديو", 400
+    if len(raw) < 100:
+        return "البيانات فارغة", 400
+    _VIDEO_RAW[uid] = raw
+    s = get_session(uid)
+    r = s.post(
+        LV_BASE + "/api/v2/liveness/video",
+        params={"transactionId": tx, "tag": "liveness_default"},
+        data=raw,
+        headers={"Content-Type": None},
+        timeout=180,
+    )
+    return json.dumps({"status": r.status_code}, ensure_ascii=False), (200 if r.ok else 400)
+
+
+@app.route("/liveness-result", methods=["POST"])
+def liveness_result():
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة liveness", 400
+    body = request.get_data()
+    if not body:
+        body = _VIDEO_RAW.get(uid, b"")
+    if not body:
+        return "الـ body فارغ — أرسل الفيديو من Regula", 400
+    s = get_session(uid); _, header = get_client_key(uid)
+    sig = hashlib.sha256(tx.encode() + body).hexdigest().upper()
+    r = s.post(
+        LV_BASE + "/api/v2/liveness",
+        params={"sig": sig, "transactionId": tx},
+        data=body,
+        headers={"X-CLIENT-KEY": header, "Content-Type": None},
+        timeout=180,
+    )
+    j = r.json() if r.text else {}
+    if j.get("sessionId"): session["liveness_sid"] = j["sessionId"]
+    if j.get("tag"): session["liveness_tag"] = j["tag"]
+    return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
+
+
+@app.route("/face-match", methods=["POST"])
+def face_match():
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة/transaction", 400
+    s = get_session(uid)
+    r = s.post(UA_BASE + "face_match_reg/", json={
+        "UserID": uid,
+        "scrutinydoctype": session.get("scrutinydoctype", ""),
+        "language": "Arabic",
+        "transactionId": tx,
+    }, timeout=60)
+    return jresp(r)
 
 
 @app.route("/fetch-result", methods=["POST"])
@@ -806,30 +863,46 @@ async function openLiveness(){
     document.getElementById('regula-wrap').style.display = 'block';
     if(!regulaBound){
       el.addEventListener('face-liveness-event', onRegulaEvent);
+      window.addEventListener('face-liveness-event', onRegulaEvent);
       regulaBound = true;
     }
   } catch(e){ alert('شبكة: ' + e.message); }
 }
 
-function onRegulaEvent(e){
+async function onRegulaEvent(e){
   const ev = (e.detail || e);
   console.log('Regula event:', ev);
-  if(ev.action === 'PROCESS_FINISHED'){
-    const resp = (ev.data && ev.data.response) || {};
-    const status = resp.status;
-    if(status === 0){
-      pollFetchResult();
-    } else {
-      show('lv-out', 'فشل التحقق من الوجه. أعد المحاولة.', false);
-    }
+  if(ev.action !== 'PROCESS_FINISHED') return;
+  const resp = (ev.data && ev.data.response) || {};
+  const status = resp.status;
+  console.log('Regula finished status:', status, resp);
+  if(status !== 0){
+    show('lv-out', 'فشل التحقق من الوجه. أعد المحاولة.', false);
+    return;
   }
-}
 
-async function pollFetchResult(){
   const proc = document.getElementById('proc2');
   proc.classList.add('on');
+
+  try {
+    // بعد Regula — نبلغ البنك
+    const lr = await fetch('/liveness-result', {method:'POST', credentials:'same-origin'});
+    console.log('liveness-result:', lr.status, await lr.text());
+
+    const fm = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
+    const fmTxt = await fm.text();
+    console.log('face-match:', fm.status, fmTxt);
+    if(!fm.ok){
+      proc.classList.remove('on');
+      show('lv-out', 'face-match فشل: ' + fmTxt, false);
+      return;
+    }
+  } catch(err){
+    console.error('bank step err:', err);
+  }
+
   let fv = false, conf = null, tries = 0;
-  while(tries < 20){
+  while(tries < 30){
     tries++;
     try {
       const r = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
@@ -849,7 +922,7 @@ async function pollFetchResult(){
     next();
   } else {
     faceVerified = false;
-    show('lv-out', '❌ لم يُقبل التحقق من الوجه. أعد المحاولة.', false);
+    show('lv-out', '❌ البنك لم يقبل التحقق. أعد المحاولة.', false);
   }
 }
 
