@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding, strict protocol build
+# app.py — Bank of Khartoum onboarding (server-driven step 5)
 
 import base64
 import hashlib
@@ -191,6 +191,48 @@ def empty_payload(uid):
         },
         "Signature": "",
     }
+
+
+def server_form_values():
+    uid = session.get("user_id")
+    ocr = session.get("fetch_result") or session.get("ocr") or {}
+    d = session.get("details") or {}
+
+    en_raw = (ocr.get("SUDANPASSPORT - EnglishName") or "").strip()
+    en_parts = en_raw.split() if en_raw else []
+    en_parts += [""] * (4 - len(en_parts))
+
+    def pick(*keys, default=""):
+        for k in keys:
+            v = ocr.get(k) or d.get(k)
+            if v:
+                return v
+        return default
+
+    values = {
+        "en1": en_parts[0],
+        "en2": en_parts[1],
+        "en3": en_parts[2],
+        "en4": en_parts[3],
+        "doc_number": pick("SUDANPASSPORT - IDNumber", "doc_number"),
+        "dob": pick("SUDANPASSPORT - DateOfBirth", "dob"),
+        "issue_date": pick("SUDANPASSPORT - IssueDate", "issue_date"),
+        "expiry_date": pick("SUDANPASSPORT - ExpiryDate", "expiry_date"),
+        "issue_place": pick("SUDANPASSPORT - IssuePlace", "issue_place"),
+        "birth_country": pick("SUDANPASSPORT - CountryOfBirth", "birth_country"),
+        "nationality": pick("SUDANPASSPORT - Nationality", "nationality", default="السودان"),
+        "marital": pick("SUDANPASSPORT - MaritalStatus", "marital"),
+        "employer": d.get("employer", ""),
+        "account_type": pick("SUDANPASSPORT - AccountType", "account_type", default="حساب توفير/ إدخاري"),
+        "branch": pick("SUDANPASSPORT - Branch", "branch", default="الرميلة"),
+    }
+
+    locked = {k: bool(v) for k, v in values.items()}
+    has_en = bool(en_raw)
+    for i in range(1, 5):
+        locked[f"en{i}"] = has_en and bool(en_parts[i - 1])
+
+    return values, locked, ocr, d
 
 
 @app.route("/ping")
@@ -403,7 +445,6 @@ def liveness_result():
     tx = session.get("liveness_tx")
     if not uid or not tx:
         return "لا توجد جلسة liveness", 400
-
     body = request.get_data()
     if not body:
         vf = request.files.get("video")
@@ -469,6 +510,7 @@ def fetch_result():
         "fvstatus": session["fvstatus"],
         "fvconfidence": session["fvconfidence"],
         "liveness_ok": session["liveness_ok"],
+        "raw": res,
     })
 
 
@@ -477,38 +519,15 @@ def form_data():
     uid = session.get("user_id")
     if not uid:
         return jsonify({"error": "no session"}), 400
-    ocr = session.get("fetch_result") or session.get("ocr") or {}
-    d = session.get("details") or {}
-    en_raw = (ocr.get("SUDANPASSPORT - EnglishName") or "").strip()
-    en_parts = en_raw.split() if en_raw else []
-    en_parts += [""] * (4 - len(en_parts))
-    has_en = bool(en_raw)
-    values = {
-        "en1": en_parts[0], "en2": en_parts[1],
-        "en3": en_parts[2], "en4": en_parts[3],
-        "doc_number": ocr.get("SUDANPASSPORT - IDNumber", "") or d.get("doc_number", ""),
-        "dob": ocr.get("SUDANPASSPORT - DateOfBirth", ""),
-        "issue_date": d.get("issue_date", ""),
-        "expiry_date": d.get("expiry_date", ""),
-        "issue_place": d.get("issue_place", ""),
-        "birth_country": d.get("birth_country", ""),
-        "nationality": d.get("nationality", "") or "السودان",
-        "marital": d.get("marital", ""),
-        "employer": d.get("employer", ""),
-        "account_type": d.get("account_type", "") or "حساب توفير/ إدخاري",
-        "branch": d.get("branch", "") or "الرميلة",
-    }
-    locked = {
-        k: (False if k in ("account_type", "branch") else bool(v))
-        for k, v in values.items()
-    }
-    for i in range(1, 5):
-        locked[f"en{i}"] = has_en and bool(en_parts[i - 1])
+    values, locked, ocr, d = server_form_values()
     return jsonify({
-        "values": values, "locked": locked, "en_from_doc": has_en,
+        "values": values,
+        "locked": locked,
+        "en_from_doc": bool((ocr.get("SUDANPASSPORT - EnglishName") or "").strip()),
         "fvconfidence": session.get("fvconfidence"),
         "fvstatus": session.get("fvstatus"),
         "liveness_ok": session.get("liveness_ok"),
+        "raw_ocr": ocr,
     })
 
 
@@ -541,22 +560,16 @@ def create_account():
     uid = session.get("user_id")
     if not uid:
         return "لا توجد جلسة", 400
-    force = request.args.get("force") == "1"
-    if not session.get("fvstatus") and not force:
+    if not session.get("fvstatus"):
         return json.dumps({
             "error": "face verify failed",
             "fvconfidence": session.get("fvconfidence"),
-            "hint": "فيديو للشخص صاحب الوثيقة",
+            "hint": "لم يُقبل التحقق من الوجه. أعد تصوير الفيديو بجودة أوضح.",
         }, ensure_ascii=False, indent=2), 400
     s = get_session(uid)
     payload = empty_payload(uid)
-    ocr = session.get("fetch_result") or session.get("ocr") or {}
-    d = session.get("details") or {}
-    en = [d.get("en1", ""), d.get("en2", ""), d.get("en3", ""), d.get("en4", "")]
-    if not any(en):
-        en = (ocr.get("SUDANPASSPORT - EnglishName") or "").split()
-        en += [""] * (4 - len(en))
-        en = en[:4]
+    values, _, ocr, d = server_form_values()
+    en = [values["en1"], values["en2"], values["en3"], values["en4"]]
     ar = (ocr.get("SUDANPASSPORT - CustomerFullNameAr") or "").split()
     ar += [""] * (4 - len(ar))
     FILL = {
@@ -564,25 +577,25 @@ def create_account():
         "ThirdName in English": en[2], "LastName in English": en[3],
         "FirstName in Arabic": ar[0], "SecondName in Arabic": ar[1],
         "ThirdName in Arabic": ar[2], "LastName in Arabic": ar[3],
-        "National ID No": ocr.get("SUDANPASSPORT - IDNumber", "") or d.get("doc_number", ""),
-        "Date of Birth": ocr.get("SUDANPASSPORT - DateOfBirth", ""),
+        "National ID No": values["doc_number"],
+        "Date of Birth": values["dob"],
         "Mother's FullName": ocr.get("SUDANPASSPORT - CustomerMotherFullNameAr", ""),
         "Customer's FullName": ocr.get("SUDANPASSPORT - CustomerFullNameAr", ""),
         "Gender": "ذكر" if ocr.get("SUDANPASSPORT - Gender") == "m" else "أنثى",
         "Area": "الخرطوم", "City": "الخرطوم", "District": "الشهداء وسوبا",
         "Details(Street, Block, House No etc)": ocr.get("SUDANPASSPORT - CustomerAddress", ""),
-        "Country of Birth": d.get("birth_country", "السودان"),
-        "Nationality": d.get("nationality", "السودان"),
-        "Country of Residence": d.get("residence", "السودان"),
+        "Country of Birth": values["birth_country"],
+        "Nationality": values["nationality"],
+        "Country of Residence": values["nationality"],
         "Educational Qualification": d.get("education", "بكالريوس"),
         "Employment Status": d.get("employment", "موظف"),
         "Primary Source of Income": d.get("income_source", "مرتب"),
-        "Marital Status": d.get("marital", "أعزب"),
-        "Employer Name": d.get("employer", "سوبا"),
+        "Marital Status": values["marital"],
+        "Employer Name": values["employer"] or d.get("employer", ""),
         "Currency(s)": d.get("currency", "SDG"),
         "CIF Type": d.get("cif_type", "Individual"),
-        "Account Type": d.get("account_type", "حساب توفير/ إدخاري"),
-        "Branch": d.get("branch", "الرميلة"),
+        "Account Type": values["account_type"],
+        "Branch": values["branch"],
         "No of Spouse": "0", "No of Children": "0", "Language Preference": "Arabic",
     }
     for row in payload["formjson"]["customerdetails"]:
@@ -694,6 +707,8 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 .fb-box input{margin-top:10px;font-size:11px}
 .match-bar{display:flex;align-items:center;gap:8px;background:#f2f9f4;border-radius:8px;padding:8px 12px;margin:10px 0;font-size:12px;color:#1e7a3c;font-weight:700}
 .match-bar .ok{width:20px;height:20px;border-radius:50%;background:#1e7a3c;color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px}
+.match-bar.err{background:#fdecea;color:#9d1c1c}
+.match-bar.err .ok{background:#9d1c1c}
 .section-title{font-size:13px;font-weight:700;margin:18px 0 8px;border-bottom:1px solid #ddd;padding-bottom:4px}
 .row4{display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px}
 .row4 input{padding:8px;border:none;border-bottom:1px solid #d8c9a5;background:#faf8f2;font-size:12px;text-align:center}
@@ -720,7 +735,7 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
   <div class="field"><label>رقم الموبايل <span class="req">*</span></label>
     <div class="inp-wrap"><span class="prefix">+249</span><input type="tel" name="mobile" placeholder="116043965" required></div></div>
   <div class="field"><label>البريد الألكتروني <span class="req">*</span></label>
-    <div class="inp-wrap"><input type="email" name="email" placeholder="bnkk86687@gmail.com" required></div></div>
+    <div class="inp-wrap"><input type="email" name="email" placeholder="name@gmail.com" required></div></div>
   <div class="q">هل تشغل حاليا أو أي وقت سابق أي منصب سياسي حيث أو كنت إليك أي مهام عامة في أي دولة <span class="req">*</span></div>
   <div class="yn"><label><input type="radio" name="pol" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="pol" value="yes"><span class="dot"></span>نعم</label></div>
   <div class="q">هل لديك أقارب من الدرجة الأولى يشغلون منصباً سياسياً(حاليا أو سابقاً) <span class="req">*</span></div>
@@ -782,7 +797,7 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 </div>
 
 <div class="panel" data-p="5">
-  <div class="match-bar"><div class="ok">✓</div> مطابقة الوجه: <span id="fvConf">--</span> <span style="color:#d03b2a;margin-right:4px">*</span></div>
+  <div class="match-bar" id="matchBar"><div class="ok">✓</div> مطابقة الوجه: <span id="fvConf">--</span> <span style="color:#d03b2a;margin-right:4px">*</span></div>
   <div class="field"><label>نوع الحساب <span class="req">*</span></label><div class="inp-wrap"><input type="text" name="account_type" id="f_account_type"></div></div>
   <div class="field"><label>الفرع <span class="req">*</span></label><div class="inp-wrap"><input type="text" name="branch" id="f_branch"></div></div>
   <div class="section-title">تفاصيل مستند إثبات الهوية</div>
@@ -807,7 +822,7 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
   <div class="section-title">تفاصيل العمل</div>
   <div class="field"><label>جهة العمل</label><div class="inp-wrap"><input type="text" name="employer" id="f_employer"></div></div>
   <div class="field"><label>التوقيع</label><input type="file" name="signature" accept="image/*" style="width:100%;padding:8px;border:1.5px dashed #bbb;border-radius:6px"></div>
-  <button type="button" class="btn gold" onclick="finishForm()">إنشاء الحساب</button>
+  <button type="button" class="btn gold" onclick="finishForm()" id="createBtn">إنشاء الحساب</button>
 </div>
 
 </form>
@@ -852,6 +867,7 @@ const STEPS = [
   {n:5, t:"استمارة البنك", d:"املأ بيانات الاستمارة المطلوبة"},
 ];
 let cur = 1;
+let faceVerified = false;
 
 function renderSteps(){
   const box = document.getElementById('steps'); box.innerHTML = '';
@@ -998,20 +1014,25 @@ async function finishLiveness(){
     }
 
     const r1 = await fetch('/liveness-video', {method:'POST', body:fd, credentials:'same-origin'});
-    const t1 = await r1.text();
-    if(!r1.ok) throw new Error('liveness-video: ' + t1);
+    if(!r1.ok) throw new Error('liveness-video: ' + await r1.text());
 
     const fd2 = new FormData();
     if(fbMode && fb.files[0]) fd2.append('video', fb.files[0]);
     else caps.forEach((b, i) => fd2.append('frames', b, 'f' + i + '.jpg'));
 
     const r2 = await fetch('/liveness-result', {method:'POST', body:fd2, credentials:'same-origin'});
-    const t2 = await r2.text();
-    if(!r2.ok && r2.status !== 204) throw new Error('liveness-result: ' + t2);
+    if(!r2.ok && r2.status !== 204) throw new Error('liveness-result: ' + await r2.text());
 
     const r3 = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
     const t3 = await r3.text();
-    if(!r3.ok) throw new Error('face-match: ' + t3);
+    if(!r3.ok){
+      proc.classList.remove('on');
+      out.style.display = 'block';
+      show('lv-out', '❌ التحقق من الوجه لم يُقبل: ' + t3 + ' — أعد تصوير الفيديو بجودة أوضح.', false);
+      faceVerified = false;
+      setTimeout(() => { cur = 4; renderSteps(); }, 4000);
+      return;
+    }
 
     let fv = false, conf = null, tries = 0;
     while(tries < 15){
@@ -1028,11 +1049,13 @@ async function finishLiveness(){
     proc.classList.remove('on');
     out.style.display = 'block';
     if(fv){
+      faceVerified = true;
       show('lv-out', '✅ تم التحقق من الوجه (الثقة: ' + conf + ')', true);
       next();
     } else {
-      show('lv-out', '❌ فشل التحقق من الوجه (الثقة: ' + conf + '). أعد تصوير الفيديو.', false);
-      setTimeout(() => { cur = 4; renderSteps(); }, 3000);
+      faceVerified = false;
+      show('lv-out', '❌ لم يُقبل التحقق من الوجه (الثقة: ' + conf + '). أعد تصوير الفيديو بجودة أوضح.', false);
+      setTimeout(() => { cur = 4; renderSteps(); }, 4000);
     }
   } catch(e) {
     proc.classList.remove('on');
@@ -1048,6 +1071,9 @@ async function loadFormData(){
     const d = await r.json();
     const V = d.values || {}, L = d.locked || {};
     document.getElementById('fvConf').textContent = d.fvconfidence != null ? d.fvconfidence : '--';
+    const mb = document.getElementById('matchBar');
+    if(d.fvstatus){ mb.classList.remove('err'); }
+    else { mb.classList.add('err'); }
     const setField = (id, val, locked) => {
       const el = document.getElementById(id); if(!el) return;
       if(el.tagName === 'SELECT'){
@@ -1081,21 +1107,16 @@ async function loadFormData(){
 }
 
 async function finishForm(){
+  if(!faceVerified){
+    alert('لا يمكن إنشاء الحساب قبل اجتياز التحقق من الوجه. أعد تصوير الفيديو.');
+    cur = 4; renderSteps();
+    return;
+  }
   try {
     const fd = new FormData(document.getElementById('f'));
     await fetch('/submit-details', {method:'POST', body:fd, credentials:'same-origin'});
-    let r = await fetch('/create-customer-account', {method:'POST', credentials:'same-origin'});
-    if(!r.ok){
-      const txt = await r.text();
-      if(txt.includes('face verify failed')){
-        if(confirm('فشل التحقق من الوجه. هل تريد المتابعة رغم ذلك؟')){
-          r = await fetch('/create-customer-account?force=1', {method:'POST', credentials:'same-origin'});
-        }
-      }
-      alert(await r.text());
-    } else {
-      alert(await r.text());
-    }
+    const r = await fetch('/create-customer-account', {method:'POST', credentials:'same-origin'});
+    alert(await r.text());
   } catch(e){ alert('شبكة: ' + e.message); }
 }
 renderSteps();
