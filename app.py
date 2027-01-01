@@ -36,6 +36,8 @@ BASE = "https://onlineaccount.bok-sd.com"
 UA_BASE = "https://onlineaccount.bok-sd.com:18443/"
 LV_BASE = "https://onlineaccount.bok-sd.com:20443"
 REGULA_BASE = "https://faceapi.regulaforensics.com"
+REGULA_CDN_1 = "https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js"
+REGULA_CDN_2 = "https://cdn.jsdelivr.net/npm/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js"
 
 _STATIC_HEADER = (
     '{"buffer":"BAhINMphybWPjFhUdgfrsZJ1GwHis/wa4ZRmfJDq+63orENErsr'
@@ -248,7 +250,27 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>مرحبا بك في خدمة فتح الحسابات الالكترونية من بنك الخرطوم</title>
-<script src="https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js"></script>
+<script>
+/* Regula web component loader with CDN fallback */
+(function loadRegula(){
+  const urls = [
+    'https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js',
+    'https://cdn.jsdelivr.net/npm/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js',
+    'https://unpkg.com/@regulaforensics/vp-frontend-face-components@5.8.0/dist/main.iife.js'
+  ];
+  let i = 0;
+  function tryNext(){
+    if (i >= urls.length) { window.__REGULA_FAILED__ = true; return; }
+    const s = document.createElement('script');
+    s.src = urls[i++];
+    s.async = true;
+    s.onload = () => { window.__REGULA_LOADED__ = true; console.log('Regula CDN ok:', s.src); };
+    s.onerror = () => { console.warn('Regula CDN failed:', s.src); tryNext(); };
+    document.head.appendChild(s);
+  }
+  tryNext();
+})();
+</script>
 <style>
 :root{--g:#b4932f;--gd:#9a7c25;--gr:#4e9f3d;--bg:#fbfaf6;--tx:#2b2b2b;--mu:#7b7b7b;--bd:#e7e2d4;--rd:#c0392b;--fd:#fdfbf3}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -301,15 +323,8 @@ body{display:flex;flex-direction:column;min-height:100vh;max-width:480px;margin:
 .us .o{display:flex;gap:22px;justify-content:flex-start;margin-top:4px}
 .us .o label{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#333;font-weight:600;cursor:pointer}
 .us .o input[type=radio]{accent-color:var(--g);width:16px;height:16px}
-.selfie{background:#fff;border:1px solid var(--bd);border-radius:12px;padding:20px;text-align:center}
-.selfie h3{font-size:18px;font-weight:800;color:#1f2d16;margin:0 0 12px}
-.selfie .s{font-size:13px;color:#5c5c5c;font-weight:700;margin-bottom:12px}
-.rules{text-align:right;max-width:260px;margin:10px auto 16px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:#333}
-/* Regula web component container */
-.regula-box{background:#fff;border:1px solid var(--bd);border-radius:12px;overflow:hidden;min-height:420px;position:relative}
-.regula-box face-liveness,
-.regula-box div[class*="face"],
-.regula-box div[class*="liveness"]{width:100% !important}
+.regula-box{background:#fff;border:1px solid var(--bd);border-radius:12px;overflow:hidden;min-height:480px;position:relative}
+.regula-box face-liveness{display:block;width:100%;height:480px}
 .msg{padding:10px 12px;border-radius:6px;font-size:12.5px;margin:10px 0;word-break:break-word}
 .msg.ok{background:#eaf5e7;color:#2f7c1f;border:1px solid #c9e2c1}
 .msg.err{background:#fdecea;color:#a11;border:1px solid #f4c5c0}
@@ -563,11 +578,8 @@ function fileToB64(file, maxSide = 1280, q = 0.85){
   });
 }
 
-/* ══════════ 4 — Regula FaceLiveness Web Component ══════════ */
-let _regulaMounted = false;
-
+/* ══════════ 4 — Regula FaceLiveness ══════════ */
 function renderStep4(){
-  _regulaMounted = false;
   $('panel').innerHTML = `
     <h2>فيديو مباشر</h2>
     <p class="sub">التحقق من الوجه عبر فيديو سيلفي مباشر.</p>
@@ -583,6 +595,7 @@ async function mountRegula(){
   const wrap = $('regulaWrap');
   if (!wrap) return;
   show('جارٍ تهيئة Liveness...');
+
   let j = null;
   try {
     const r = await fetch('/liveness-start', {method:'POST', credentials:'same-origin'});
@@ -602,70 +615,92 @@ async function mountRegula(){
   S.livenessTag = j.tag || 'liveness_default';
   const serviceUrl = j.serviceUrl || 'https://onlineaccount.bok-sd.com:20443';
 
-  // build the Regula FaceLiveness web component
   wrap.innerHTML = `
     <div class="regula-box" id="regulaBox"></div>
     <div class="btns" style="margin-top:10px">
-      <button class="btn bg" id="btnRegulaStart" style="width:100%">بدء التحقق من الوجه</button>
+      <button class="btn bg" id="btnRegulaStart" style="width:100%">ابدأ الكاميرا</button>
     </div>`;
 
-  const box = $('regulaBox');
-
-  // Wait until the custom element is defined
+  // wait for the custom element to be defined
   const waitReady = async () => {
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 80; i++) {
+      if (window.__REGULA_FAILED__) return false;
       if (customElements.get('face-liveness')) return true;
       await new Promise(r => setTimeout(r, 100));
     }
     return false;
   };
-  const ready = await waitReady();
-  if (!ready) {
-    box.innerHTML = `<div class="msg err">Regula face-liveness غير محمّل — تحقق من الاتصال بالإنترنت.</div>`;
+  if (!(await waitReady())) {
+    $('regulaBox').innerHTML = `<div class="msg err">Regula غير محمّل — تحقق من الاتصال بالإنترنت.</div>`;
     return;
   }
 
-  // Create <face-liveness> and attach onFinish event
+  // config object → element.value
+  const cfg = {
+    serviceUrl: serviceUrl,
+    transactionId: S.livenessTx,
+    tag: S.livenessTag,
+    locale: 'ar'
+  };
+  if (S.livenessSid) cfg.sessionId = S.livenessSid;
+
   const el = document.createElement('face-liveness');
   el.id = 'faceLivenessEl';
-  el.setAttribute('locale', 'ar');
-  el.setAttribute('serviceUrl', serviceUrl);
-  el.setAttribute('transactionId', S.livenessTx);
-  el.setAttribute('tag', S.livenessTag);
-  if (S.livenessSid) el.setAttribute('sessionId', S.livenessSid);
   el.style.width = '100%';
-  el.style.height = '460px';
+  el.style.height = '480px';
   el.style.display = 'block';
+  el.value = cfg;
 
-  el.addEventListener('workflow-did-finished', handleRegulaFinish);
-  el.addEventListener('onFinish', handleRegulaFinish);
-  el.addEventListener('finish', handleRegulaFinish);
+  // wire finish events (all known names across versions)
+  ['workflow-did-finished', 'onFinish', 'finish', 'liveness-finished'].forEach(ev =>
+    el.addEventListener(ev, handleRegulaFinish)
+  );
 
-  box.appendChild(el);
+  $('regulaBox').appendChild(el);
 
-  // manual start button → openRegula
-  $('btnRegulaStart').addEventListener('click', () => {
+  // init/open attempt
+  setTimeout(() => {
     try {
-      if (typeof el.open === 'function') el.open();
-      else el.setAttribute('opened', 'true');
+      if (typeof el.init === 'function') el.init();
+      else if (typeof el.open === 'function') el.open();
+    } catch (e) { console.warn('regula init:', e); }
+  }, 200);
+
+  // manual start button (must be inside user gesture for camera permission)
+  $('btnRegulaStart').addEventListener('click', async () => {
+    try {
+      if (typeof el.open === 'function') {
+        await el.open();
+      } else {
+        el.setAttribute('opened', 'true');
+      }
       $('btnRegulaStart').style.display = 'none';
     } catch (e) {
-      $('m4').className='msg err'; $('m4').textContent = 'فشل بدء Regula: ' + e.message;
+      $('m4').className = 'msg err';
+      $('m4').textContent = 'فشل فتح الكاميرا: ' + e.message;
     }
   });
-
-  _regulaMounted = true;
 }
 
 async function handleRegulaFinish(e){
-  const detail = e?.detail || e?.target?.response || e?.target?.result || {};
-  const status = detail?.code ?? detail?.status ?? 0;
-  const ok = status === 1 || detail?.status === 'OK' || detail?.success === true;
-  const blob = detail?.video || detail?.blob || detail?.videoBlob || null;
+  console.log('Regula finish event:', e?.detail || e);
+  const detail = e?.detail || e?.target?.response || e?.target?.result || e?.target?.value || {};
+  const status = detail?.status ?? detail?.code ?? 0;
+  const okStatus = status === 1 || detail?.status === 'OK' || detail?.success === true;
+  const blob = detail?.video || detail?.blob || detail?.videoBlob
+            || detail?.response?.video || detail?.response?.blob
+            || detail?.data?.video || null;
 
-  if (!ok || !blob) {
+  if (!okStatus) {
     $('m4').className = 'msg warn';
-    $('m4').textContent = 'لم يكتمل التحقق من الوجه — أعد المحاولة.';
+    $('m4').textContent = 'لم يكتمل التحقق — حاول مرة أخرى.';
+    const btn = $('btnRegulaStart');
+    if (btn) btn.style.display = 'inline-flex';
+    return;
+  }
+  if (!blob) {
+    $('m4').className = 'msg err';
+    $('m4').textContent = 'لم يتم استلام الفيديو من Regula.';
     return;
   }
 
@@ -682,6 +717,7 @@ async function handleRegulaFinish(e){
       $('m4').textContent = j?.error || t.slice(0,200);
       return;
     }
+
     show('جارٍ تحليل Liveness...');
     await fetch('/liveness-result', {
       method:'POST',
@@ -689,8 +725,10 @@ async function handleRegulaFinish(e){
       body: JSON.stringify({ detail }),
       credentials:'same-origin'
     });
+
     show('جارٍ Face Match...');
     await fetch('/face-match', {method:'POST', credentials:'same-origin'});
+
     show('جارٍ جلب النتيجة...');
     const fr = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
     const fj = await fr.json().catch(()=>({}));
@@ -698,9 +736,12 @@ async function handleRegulaFinish(e){
     S.fvconfidence = fj.fvconfidence ?? null;
     S.liveness_ok = !!fj.liveness_ok;
     if (fj.raw) S.ocr = fj.raw;
+
     if (!S.fvstatus) {
       $('m4').className = 'msg err';
-      $('m4').textContent = `التحقق من الوجه لم يُقبل (ثقة: ${S.fvconfidence ?? 0}). أعد المحاولة.`;
+      $('m4').textContent = `التحقق لم يُقبل (ثقة: ${S.fvconfidence ?? 0}). أعد المحاولة.`;
+      const btn = $('btnRegulaStart');
+      if (btn) btn.style.display = 'inline-flex';
       return;
     }
     S.step = 5; render();
@@ -883,6 +924,7 @@ render();
 
 
 @app.route("/")
+@app.route("/ui")
 def index():
     return Response(_INDEX_HTML, mimetype="text/html; charset=utf-8")
 
