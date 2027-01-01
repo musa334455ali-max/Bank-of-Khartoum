@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding (server-driven step 5)
+# app.py — Bank of Khartoum onboarding with Regula FaceLiveness web component
 
 import base64
 import hashlib
@@ -127,34 +127,6 @@ def compress_image_b64(b64, max_side=2048, q=90):
         return b64
 
 
-def frames_to_video(frames):
-    try:
-        import imageio_ffmpeg
-        ff = imageio_ffmpeg.get_ffmpeg_exe()
-    except Exception:
-        ff = shutil.which("ffmpeg")
-    if not ff:
-        return frames[0] if frames else b""
-    tmp = tempfile.mkdtemp(prefix="lv_")
-    try:
-        for i, fr in enumerate(frames):
-            with open(os.path.join(tmp, f"f_{i:04d}.jpg"), "wb") as f:
-                f.write(fr)
-        out = os.path.join(tmp, "out.webm")
-        subprocess.run(
-            [ff, "-y", "-framerate", "30", "-i", os.path.join(tmp, "f_%04d.jpg"),
-             "-c:v", "libvpx", "-b:v", "800k", out],
-            check=True, capture_output=True, timeout=180,
-        )
-        with open(out, "rb") as f:
-            return f.read()
-    except Exception as e:
-        log("ffmpeg failed:", e)
-        return frames[0] if frames else b""
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-
-
 def jresp(r, ok_status=True):
     try:
         j = r.json()
@@ -210,10 +182,8 @@ def server_form_values():
         return default
 
     values = {
-        "en1": en_parts[0],
-        "en2": en_parts[1],
-        "en3": en_parts[2],
-        "en4": en_parts[3],
+        "en1": en_parts[0], "en2": en_parts[1],
+        "en3": en_parts[2], "en4": en_parts[3],
         "doc_number": pick("SUDANPASSPORT - IDNumber", "doc_number"),
         "dob": pick("SUDANPASSPORT - DateOfBirth", "dob"),
         "issue_date": pick("SUDANPASSPORT - IssueDate", "issue_date"),
@@ -226,12 +196,10 @@ def server_form_values():
         "account_type": pick("SUDANPASSPORT - AccountType", "account_type", default="حساب توفير/ إدخاري"),
         "branch": pick("SUDANPASSPORT - Branch", "branch", default="الرميلة"),
     }
-
     locked = {k: bool(v) for k, v in values.items()}
     has_en = bool(en_raw)
     for i in range(1, 5):
         locked[f"en{i}"] = has_en and bool(en_parts[i - 1])
-
     return values, locked, ocr, d
 
 
@@ -303,12 +271,8 @@ def kyc():
     session.pop("ocr", None)
     s = get_session(uid)
     r = s.post(UA_BASE + "FetchNID_data/", json={
-        "UserID": uid,
-        "UserName": "",
-        "UserFirstName": "",
-        "UserSecondName": "",
-        "UserThirdName": "",
-        "UserFourthName": "",
+        "UserID": uid, "UserName": "", "UserFirstName": "",
+        "UserSecondName": "", "UserThirdName": "", "UserFourthName": "",
         "NationalID": nid,
         "UserMobile": normalize_mobile(session.get("mobile", "")),
         "UserEmail": session.get("email", ""),
@@ -338,8 +302,7 @@ def kyc_passport_b64():
     session["scrutinydoctype"] = "جواز سفر"
     s = get_session(uid)
     r = s.post(UA_BASE + "upload-multiple/", json={
-        "UserID": uid,
-        "language": "Arabic",
+        "UserID": uid, "language": "Arabic",
         "data": {"SudanPassport": b64},
     }, timeout=60)
     if r.status_code == 413:
@@ -348,9 +311,7 @@ def kyc_passport_b64():
     if j.get("ResultMessage", {}).get("status") != "00":
         return "فشل الرفع: " + json.dumps(j, ensure_ascii=False), 400
     r2 = s.post(UA_BASE + "process_files_reg/", json={
-        "UserID": uid,
-        "Doctype": ["SudanPassport"],
-        "language": "Arabic",
+        "UserID": uid, "Doctype": ["SudanPassport"], "language": "Arabic",
     }, timeout=30)
     try:
         j2 = r2.json()
@@ -361,6 +322,8 @@ def kyc_passport_b64():
     ok = j2.get("ResultMessage", {}).get("status") == "00"
     return json.dumps({"upload": j, "ocr": j2}, ensure_ascii=False, indent=2), (200 if ok else 400)
 
+
+# ---- Regula FaceLiveness start ----
 
 @app.route("/liveness-start", methods=["POST"])
 def liveness_start():
@@ -399,98 +362,21 @@ def liveness_start():
     r = s.post(LV_BASE + "/api/v2/liveness/start", json=body, timeout=30)
     j = r.json()
     tx = j.get("transactionId") or j.get("ResultMessage", {}).get("transactionId")
-    if tx:
-        session["liveness_tx"] = tx
-    if j.get("sessionId"):
-        session["liveness_sid"] = j["sessionId"]
-    if j.get("config", {}).get("pin"):
-        session["liveness_pin"] = j["config"]["pin"]
-    if j.get("publicKey"):
-        session["liveness_pubkey"] = j["publicKey"]
-    return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
-
-
-@app.route("/liveness-video", methods=["POST"])
-def liveness_video():
-    uid = session.get("user_id")
-    tx = session.get("liveness_tx")
-    if not uid or not tx:
-        return "لا توجد جلسة liveness", 400
-    vf = request.files.get("video")
-    if vf:
-        raw = vf.read()
-    else:
-        frames = [f.read() for f in request.files.getlist("frames") if f.filename]
-        if not frames:
-            return "لا يوجد فيديو/صور", 400
-        raw = frames_to_video(frames)
-    if len(raw) < 100:
-        return "البيانات فارغة", 400
-    _VIDEO_RAW[uid] = raw
-    session["liveness_video_raw"] = raw
-    s = get_session(uid)
-    r = s.post(
-        LV_BASE + "/api/v2/liveness/video",
-        params={"transactionId": tx, "tag": "liveness_default"},
-        data=raw,
-        headers={"Content-Type": None},
-        timeout=180,
-    )
-    return json.dumps({"status": r.status_code}, ensure_ascii=False), (200 if r.ok else 400)
-
-
-@app.route("/liveness-result", methods=["POST"])
-def liveness_result():
-    uid = session.get("user_id")
-    tx = session.get("liveness_tx")
-    if not uid or not tx:
-        return "لا توجد جلسة liveness", 400
-    body = request.get_data()
-    if not body:
-        vf = request.files.get("video")
-        if vf:
-            body = vf.read()
-        else:
-            frames = [f.read() for f in request.files.getlist("frames") if f.filename]
-            if frames:
-                body = frames_to_video(frames)
-    if not body:
-        body = _VIDEO_RAW.get(uid) or session.get("liveness_video_raw", b"")
-    if not body:
-        return "الـ body فارغ", 400
-
-    s = get_session(uid)
-    _, header = get_client_key(uid)
-    sig = hashlib.sha256(tx.encode() + body).hexdigest().upper()
-    r = s.post(
-        LV_BASE + "/api/v2/liveness",
-        params={"sig": sig, "transactionId": tx},
-        data=body,
-        headers={"X-CLIENT-KEY": header, "Content-Type": None},
-        timeout=180,
-    )
-    j = r.json() if r.text else {}
-    if j.get("sessionId"):
-        session["liveness_sid"] = j["sessionId"]
-    if j.get("tag"):
-        session["liveness_tag"] = j["tag"]
-    return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
-
-
-@app.route("/face-match", methods=["POST"])
-def face_match():
-    uid = session.get("user_id")
-    tx = session.get("liveness_tx")
-    if not uid or not tx:
-        return "لا توجد جلسة/transaction", 400
-    s = get_session(uid)
-    r = s.post(UA_BASE + "face_match_reg/", json={
-        "UserID": uid,
-        "scrutinydoctype": session.get("scrutinydoctype", ""),
-        "language": "Arabic",
+    pk = j.get("publicKey") or j.get("ResultMessage", {}).get("publicKey")
+    sid = j.get("sessionId") or j.get("ResultMessage", {}).get("sessionId")
+    pin = (j.get("config") or {}).get("pin") if isinstance(j.get("config"), dict) else None
+    if tx: session["liveness_tx"] = tx
+    if sid: session["liveness_sid"] = sid
+    if pk: session["liveness_pubkey"] = pk
+    if pin: session["liveness_pin"] = pin
+    return jsonify({
         "transactionId": tx,
-    }, timeout=60)
-    return jresp(r)
+        "publicKey": pk,
+        "sessionId": sid,
+        "tag": "liveness_default",
+        "serviceUrl": LV_BASE,
+        "raw": j,
+    }), (200 if r.ok else 400)
 
 
 @app.route("/fetch-result", methods=["POST"])
@@ -521,8 +407,7 @@ def form_data():
         return jsonify({"error": "no session"}), 400
     values, locked, ocr, d = server_form_values()
     return jsonify({
-        "values": values,
-        "locked": locked,
+        "values": values, "locked": locked,
         "en_from_doc": bool((ocr.get("SUDANPASSPORT - EnglishName") or "").strip()),
         "fvconfidence": session.get("fvconfidence"),
         "fvstatus": session.get("fvstatus"),
@@ -564,7 +449,7 @@ def create_account():
         return json.dumps({
             "error": "face verify failed",
             "fvconfidence": session.get("fvconfidence"),
-            "hint": "لم يُقبل التحقق من الوجه. أعد تصوير الفيديو بجودة أوضح.",
+            "hint": "لم يُقبل التحقق من الوجه. أعد تشغيل التحقق.",
         }, ensure_ascii=False, indent=2), 400
     s = get_session(uid)
     payload = empty_payload(uid)
@@ -619,6 +504,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1">
 <title>فتح الحسابات الإلكترونية - بنك الخرطوم</title>
+<script src="https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js"></script>
 <style>
 *{box-sizing:border-box;font-family:"Segoe UI",Tahoma,Arial,sans-serif}
 body{margin:0;background:#fff;color:#222}
@@ -683,16 +569,10 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 .otp-timer{text-align:center;font-size:11px;color:#888;margin-bottom:10px}
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
 .overlay.on{display:flex}
-.modal{background:#fff;border-radius:16px;width:100%;max-width:340px;padding:20px;text-align:center;position:relative}
+.modal{background:#fff;border-radius:16px;width:100%;max-width:360px;padding:20px;text-align:center;position:relative}
 .modal .close{position:absolute;top:10px;left:12px;font-size:20px;color:#888;cursor:pointer}
 .modal h2{font-size:20px;margin:6px 0 14px}
 .modal .sub{font-size:14px;font-weight:700;margin:10px 0}
-.prep-item{display:flex;align-items:center;gap:10px;margin:14px 0;font-size:12.5px;text-align:right}
-.prep-item .ico{width:38px;height:38px;border-radius:50%;border:1px solid #ddd;display:flex;align-items:center;justify-content:center;flex:none;font-size:17px;position:relative}
-.prep-item .ok{width:16px;height:16px;border-radius:50%;background:#1e7a3c;color:#fff;font-size:10px;display:flex;align-items:center;justify-content:center;position:absolute;top:-2px;left:-2px}
-.circle-face{width:210px;height:210px;border-radius:50%;border:4px solid #7ac79a;margin:14px auto;overflow:hidden;background:#000}
-.circle-face video,.circle-face img{width:100%;height:100%;object-fit:cover}
-.still-btn{background:#eee;color:#333;font-size:12px;padding:7px 18px;border-radius:16px;border:none;cursor:pointer;margin-top:8px}
 .process{display:none;text-align:center;padding:60px 20px;position:fixed;inset:0;background:#fff;z-index:60;flex-direction:column;align-items:center;justify-content:center}
 .process.on{display:flex}
 .process .dots{display:flex;gap:8px;margin-bottom:14px}
@@ -703,8 +583,6 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 .process p{font-size:13.5px;color:#b99537;font-weight:700;margin:0}
 .footer{margin-top:auto;background:#b99537;color:#fff;display:flex;justify-content:space-between;padding:7px 12px;font-size:10px}
 .footer a{color:#fff;text-decoration:none;margin-left:10px}
-.fb-box{background:#111;color:#fff;padding:20px;text-align:center;border-radius:10px;font-size:12px}
-.fb-box input{margin-top:10px;font-size:11px}
 .match-bar{display:flex;align-items:center;gap:8px;background:#f2f9f4;border-radius:8px;padding:8px 12px;margin:10px 0;font-size:12px;color:#1e7a3c;font-weight:700}
 .match-bar .ok{width:20px;height:20px;border-radius:50%;background:#1e7a3c;color:#fff;display:flex;align-items:center;justify-content:center;font-size:11px}
 .match-bar.err{background:#fdecea;color:#9d1c1c}
@@ -718,6 +596,7 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 .msg{padding:10px;border-radius:8px;margin:10px 0;font-size:12px;white-space:pre-wrap;display:none}
 .msg.ok{display:block;background:#e8f7ee;color:#0a6b3a;border:1px solid #bfe6cd}
 .msg.err{display:block;background:#fdecea;color:#9d1c1c;border:1px solid #f5c2bd}
+face-liveness{display:block;width:100%;height:560px;margin:8px 0}
 </style>
 </head>
 <body>
@@ -736,22 +615,6 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
     <div class="inp-wrap"><span class="prefix">+249</span><input type="tel" name="mobile" placeholder="116043965" required></div></div>
   <div class="field"><label>البريد الألكتروني <span class="req">*</span></label>
     <div class="inp-wrap"><input type="email" name="email" placeholder="name@gmail.com" required></div></div>
-  <div class="q">هل تشغل حاليا أو أي وقت سابق أي منصب سياسي حيث أو كنت إليك أي مهام عامة في أي دولة <span class="req">*</span></div>
-  <div class="yn"><label><input type="radio" name="pol" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="pol" value="yes"><span class="dot"></span>نعم</label></div>
-  <div class="q">هل لديك أقارب من الدرجة الأولى يشغلون منصباً سياسياً(حاليا أو سابقاً) <span class="req">*</span></div>
-  <div class="yn"><label><input type="radio" name="rel" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="rel" value="yes"><span class="dot"></span>نعم</label></div>
-  <div class="q">هل أنت مواطن أمريكي أو هل تحمل بطاقة إقامة دائمة في الولايات المتحدة؟ <span class="req">*</span></div>
-  <div class="yn"><label><input type="radio" name="us_cit" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="us_cit" value="yes"><span class="dot"></span>نعم</label></div>
-  <div class="q">هل أنت مولود في الولايات المتحدة <span class="req">*</span></div>
-  <div class="yn"><label><input type="radio" name="us_born" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="us_born" value="yes"><span class="dot"></span>نعم</label></div>
-  <div class="q">هل لديك عنوان مراسلة/أو بواسطة عنوان/ أو صندوق بريد في الولايات المتحدة <span class="req">*</span></div>
-  <div class="yn"><label><input type="radio" name="us_address" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="us_address" value="yes"><span class="dot"></span>نعم</label></div>
-  <div class="q">هل لديك رقم هاتف في الولايات المتحدة الامريكية؟ <span class="req">*</span></div>
-  <div class="yn"><label><input type="radio" name="us_phone" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="us_phone" value="yes"><span class="dot"></span>نعم</label></div>
-  <div class="q">هل اصدرت أي تعليمات ثابتة لتحويل اموال من حسابك الى الولايات المتحدة <span class="req">*</span></div>
-  <div class="yn"><label><input type="radio" name="us_transfer" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="us_transfer" value="yes"><span class="dot"></span>نعم</label></div>
-  <div class="q">هل لديك توكيل رسمي او سلطة توقيع ممنوحة لشخص مقيم في الولايات المتحدة الامريكية؟ <span class="req">*</span></div>
-  <div class="yn"><label><input type="radio" name="us_poa" value="no" checked><span class="dot"></span>لا</label><label><input type="radio" name="us_poa" value="yes"><span class="dot"></span>نعم</label></div>
   <div class="agree"><input type="checkbox" id="agree" checked required><label for="agree">أنا موافق <a href="#">شروط وقوانين الخدمة</a></label></div>
   <button type="button" class="btn gold" style="width:40%" onclick="doRegister()">التالي</button>
 </div>
@@ -761,7 +624,6 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
   <div class="q" style="text-align:right">أدخل كلمة المرور لمرة واحدة</div>
   <div class="otp" id="otpBox"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"><input maxlength="1" inputmode="numeric"></div>
   <input type="hidden" name="otp" id="otpVal">
-  <div class="otp-timer">إعادة ارسال الرمز السري (OTP) <span id="timer">59:57</span> ثواني متبقية</div>
   <div class="row">
     <button type="button" class="btn grey" style="width:40%" onclick="doOtp()" id="otpBtn" disabled>التالي</button>
     <button type="button" class="btn gold" style="width:40%;margin-right:auto" onclick="prev()">خطوة سابقة</button>
@@ -792,8 +654,11 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 </div>
 
 <div class="panel" data-p="4">
-  <button type="button" class="btn gold" style="width:40%;margin-bottom:14px" onclick="openLiveness()">بدء الفيديو المباشر</button>
+  <button type="button" class="btn gold" style="width:60%;margin-bottom:12px" onclick="openLiveness()">بدء التحقق من الوجه (Regula)</button>
   <div id="lv-out" class="msg"></div>
+  <div id="regula-wrap" style="display:none">
+    <face-liveness id="regula"></face-liveness>
+  </div>
 </div>
 
 <div class="panel" data-p="5">
@@ -828,24 +693,6 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 </form>
 </div>
 <div class="footer"><div><a href="#">سياسة الخصوصية</a><a href="#">سياسة الخصوصية</a></div><div>BOK 2024 ©</div></div>
-
-<div class="overlay" id="modalPrep"><div class="modal">
-  <span class="close" onclick="closeLiveness()">✕</span>
-  <h2>وقت السيلفي!</h2>
-  <div class="sub">استعد</div>
-  <div class="prep-item"><div class="ico">☀<span class="ok">✓</span></div>إضاءة جيدة.</div>
-  <div class="prep-item"><div class="ico">👓<span class="ok">✓</span></div>لا توجد زينات: نظارات، قناع، قبعة وما إلى ذلك</div>
-  <div class="prep-item"><div class="ico">📱<span class="ok">✓</span></div>الكاميرا على مستوى العينين.</div>
-  <button type="button" class="btn gold" onclick="startCam()">لنبدأ</button>
-</div></div>
-
-<div class="overlay" id="modalCam"><div class="modal">
-  <span class="close" onclick="closeLiveness()">✕</span>
-  <div class="circle-face" id="camWrap"><video id="cam" autoplay playsinline muted></video></div>
-  <button type="button" class="still-btn" onclick="captureFrame()">ابق ثابتًا</button>
-  <div style="text-align:right;margin-top:14px"><span style="font-size:20px;cursor:pointer" onclick="switchCam()">📷</span></div>
-  <div class="row" style="margin-top:10px"><button type="button" class="btn grey" id="finBtn" onclick="finishLiveness()" disabled>إنهاء (<span id="capCount">0</span>)</button></div>
-</div></div>
 
 <div class="process" id="proc1">
   <div class="dots"><span class="on"></span><span class="on"></span><span class="on"></span><span></span></div>
@@ -893,7 +740,7 @@ async function doRegister(){
   try {
     const fd = new FormData(document.getElementById('f'));
     const r = await fetch('/register', {method:'POST', body:fd, credentials:'same-origin'});
-    if(r.ok){ next(); startTimer(); } else alert('خطأ: ' + await r.text());
+    if(r.ok){ next(); } else alert('خطأ: ' + await r.text());
   } catch(e){ alert('شبكة: ' + e.message); }
 }
 async function doOtp(){
@@ -924,13 +771,6 @@ otpInputs.forEach((inp, i) => {
   });
   inp.addEventListener('keydown', e => { if(e.key === 'Backspace' && !inp.value && i > 0) otpInputs[i-1].focus(); });
 });
-let timerSec = 3597;
-function startTimer(){
-  setInterval(() => {
-    if(timerSec > 0){ timerSec--; const m = Math.floor(timerSec / 60), s = timerSec % 60;
-      document.getElementById('timer').textContent = `${m}:${String(s).padStart(2,'0')}`; }
-  }, 1000);
-}
 function showProc(id, ms){
   const el = document.getElementById(id); el.classList.add('on');
   setTimeout(() => el.classList.remove('on'), ms);
@@ -950,117 +790,66 @@ async function upPassport(){
   } catch(e){ alert('شبكة: ' + e.message); }
 }
 
-let stream = null, caps = [], camFacing = 'user', fbMode = false;
+let regulaBound = false;
 async function openLiveness(){
   try {
     const r = await fetch('/liveness-start', {method:'POST', credentials:'same-origin'});
-    if(!r.ok){ alert('فشل بدء الجلسة: ' + await r.text()); return; }
-    document.getElementById('modalPrep').classList.add('on');
+    const j = await r.json();
+    if(!r.ok){ alert('فشل بدء الجلسة: ' + JSON.stringify(j)); return; }
+    const el = document.getElementById('regula');
+    el.setAttribute('serviceUrl', j.serviceUrl);
+    el.setAttribute('publicKey', j.publicKey || '');
+    el.setAttribute('transactionId', j.transactionId || '');
+    el.setAttribute('tag', j.tag || 'liveness_default');
+    el.setAttribute('language', 'ar');
+    el.setAttribute('eventType', 'callback');
+    document.getElementById('regula-wrap').style.display = 'block';
+    if(!regulaBound){
+      el.addEventListener('face-liveness-event', onRegulaEvent);
+      regulaBound = true;
+    }
   } catch(e){ alert('شبكة: ' + e.message); }
 }
-function closeLiveness(){
-  document.getElementById('modalPrep').classList.remove('on');
-  document.getElementById('modalCam').classList.remove('on');
-  if(stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
-}
-async function startCam(){
-  document.getElementById('modalPrep').classList.remove('on');
-  document.getElementById('modalCam').classList.add('on');
-  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
-    fbMode = true;
-    document.getElementById('camWrap').innerHTML =
-      '<div class="fb-box"><p>الكاميرا غير متاحة (يتطلب HTTPS/localhost)</p>' +
-      '<input type="file" id="videoFallback" accept="video/*" onchange="onFallbackPick()"></div>';
-    return;
-  }
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: camFacing, width: 640, height: 640}, audio: false});
-    document.getElementById('cam').srcObject = stream;
-  } catch(e){ alert('الكاميرا غير متاحة: ' + e.message); }
-}
-function onFallbackPick(){
-  const fb = document.getElementById('videoFallback');
-  document.getElementById('finBtn').disabled = !(fb && fb.files && fb.files[0]);
-}
-function switchCam(){
-  camFacing = camFacing === 'user' ? 'environment' : 'user';
-  if(stream) stream.getTracks().forEach(t => t.stop());
-  startCam();
-}
-function captureFrame(){
-  const v = document.getElementById('cam'); const c = document.createElement('canvas');
-  c.width = 512; c.height = 512; c.getContext('2d').drawImage(v, 0, 0, 512, 512);
-  c.toBlob(blob => {
-    caps.push(blob); document.getElementById('capCount').textContent = caps.length;
-    if(caps.length >= 3) document.getElementById('finBtn').disabled = false;
-  }, 'image/jpeg', 0.85);
-}
 
-async function finishLiveness(){
-  if(stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
-  document.getElementById('modalCam').classList.remove('on');
-  const proc = document.getElementById('proc2');
-  const out = document.getElementById('lv-out');
-  proc.classList.add('on');
-  try {
-    const fd = new FormData();
-    const fb = document.getElementById('videoFallback');
-    if(fbMode){
-      if(!fb || !fb.files[0]) throw new Error('اختر فيديو أولاً');
-      fd.append('video', fb.files[0]);
+function onRegulaEvent(e){
+  const ev = (e.detail || e);
+  console.log('Regula event:', ev);
+  if(ev.action === 'PROCESS_FINISHED'){
+    const resp = (ev.data && ev.data.response) || {};
+    const status = resp.status;
+    if(status === 0){
+      pollFetchResult();
     } else {
-      if(caps.length < 3) throw new Error('التقط 3 صور على الأقل');
-      caps.forEach((b, i) => fd.append('frames', b, 'f' + i + '.jpg'));
+      show('lv-out', 'فشل التحقق من الوجه. أعد المحاولة.', false);
     }
+  }
+}
 
-    const r1 = await fetch('/liveness-video', {method:'POST', body:fd, credentials:'same-origin'});
-    if(!r1.ok) throw new Error('liveness-video: ' + await r1.text());
-
-    const fd2 = new FormData();
-    if(fbMode && fb.files[0]) fd2.append('video', fb.files[0]);
-    else caps.forEach((b, i) => fd2.append('frames', b, 'f' + i + '.jpg'));
-
-    const r2 = await fetch('/liveness-result', {method:'POST', body:fd2, credentials:'same-origin'});
-    if(!r2.ok && r2.status !== 204) throw new Error('liveness-result: ' + await r2.text());
-
-    const r3 = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
-    const t3 = await r3.text();
-    if(!r3.ok){
-      proc.classList.remove('on');
-      out.style.display = 'block';
-      show('lv-out', '❌ التحقق من الوجه لم يُقبل: ' + t3 + ' — أعد تصوير الفيديو بجودة أوضح.', false);
-      faceVerified = false;
-      setTimeout(() => { cur = 4; renderSteps(); }, 4000);
-      return;
-    }
-
-    let fv = false, conf = null, tries = 0;
-    while(tries < 15){
-      tries++;
-      const r4 = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
-      if(r4.ok){
-        const j4 = await r4.json();
-        fv = !!j4.fvstatus; conf = j4.fvconfidence;
+async function pollFetchResult(){
+  const proc = document.getElementById('proc2');
+  proc.classList.add('on');
+  let fv = false, conf = null, tries = 0;
+  while(tries < 20){
+    tries++;
+    try {
+      const r = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
+      if(r.ok){
+        const j = await r.json();
+        fv = !!j.fvstatus; conf = j.fvconfidence;
         if(fv) break;
       }
-      await new Promise(r => setTimeout(r, 2000));
-    }
-
-    proc.classList.remove('on');
-    out.style.display = 'block';
-    if(fv){
-      faceVerified = true;
-      show('lv-out', '✅ تم التحقق من الوجه (الثقة: ' + conf + ')', true);
-      next();
-    } else {
-      faceVerified = false;
-      show('lv-out', '❌ لم يُقبل التحقق من الوجه (الثقة: ' + conf + '). أعد تصوير الفيديو بجودة أوضح.', false);
-      setTimeout(() => { cur = 4; renderSteps(); }, 4000);
-    }
-  } catch(e) {
-    proc.classList.remove('on');
-    out.style.display = 'block';
-    show('lv-out', 'خطأ: ' + e.message, false);
+    } catch(e){}
+    await new Promise(r => setTimeout(r, 2000));
+  }
+  proc.classList.remove('on');
+  document.getElementById('lv-out').style.display = 'block';
+  if(fv){
+    faceVerified = true;
+    show('lv-out', '✅ تم التحقق من الوجه (الثقة: ' + conf + ')', true);
+    next();
+  } else {
+    faceVerified = false;
+    show('lv-out', '❌ لم يُقبل التحقق من الوجه. أعد المحاولة.', false);
   }
 }
 
@@ -1108,7 +897,7 @@ async function loadFormData(){
 
 async function finishForm(){
   if(!faceVerified){
-    alert('لا يمكن إنشاء الحساب قبل اجتياز التحقق من الوجه. أعد تصوير الفيديو.');
+    alert('لا يمكن إنشاء الحساب قبل اجتياز التحقق من الوجه.');
     cur = 4; renderSteps();
     return;
   }
