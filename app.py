@@ -421,4 +421,858 @@ function renderStep1(){
     <div class="f"><label><span class="req">*</span> رقم الموبايل</label>
       <input id="f_mobile" type="tel" value="${esc(S.user.mobile)}" placeholder="249116043930" inputmode="numeric"></div>
     <div class="f"><label><span class="req">*</span> البريد الإلكتروني</label>
-      <input id="f_email" type="email" value="${esc(S.user.emai
+      <input id="f_email" type="email" value="${esc(S.user.email)}" placeholder="name@gmail.com"></div>
+    <div class="msg" id="m1"></div>
+    <div class="btns"><button class="btn bg" onclick="doRegister()">التالي</button></div>`;
+}
+async function doRegister(){
+  const m = $('m1'); m.className='msg'; m.textContent='';
+  const mobile = $('f_mobile').value.trim(), email = $('f_email').value.trim();
+  if (!mobile || !email) { m.className='msg err'; m.textContent='املأ الحقول'; return; }
+  show('جارٍ التسجيل...');
+  try {
+    const fd = new FormData(); fd.append('mobile', mobile); fd.append('email', email);
+    const r = await fetch('/register', {method:'POST', body:fd, credentials:'same-origin'});
+    const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
+    if (!r.ok || !j?.ok) { m.className='msg err'; m.textContent = j?.error || t.slice(0,220); return; }
+    S.user = { uid: j.UserId, mobile, email };
+    S.step = 2; render();
+  } finally { hide(); }
+}
+
+/* ══════════ 2 ══════════ */
+function renderStep2(){
+  $('panel').innerHTML = `
+    <h2>OTP</h2>
+    <p class="sub">تم إرسال رسالة نصية قصيرة تحتوي على رمز التحقق OTP إلى البريد الالكتروني ورقم الموبايل الخاص بك</p>
+    <p style="font-size:13px;font-weight:700;text-align:center;margin:10px 0 0">أدخل كلمة المرور لمرة واحدة</p>
+    <div class="otp" id="otpRow">
+      ${Array.from({length:6}).map((_,i)=>`<input type="text" inputmode="numeric" maxlength="1" data-i="${i}" value="0">`).join('')}
+    </div>
+    <div class="otp-timer" id="otpTimer">إعادة إرسال الرمز السري (OTP) 59:59 ثواني متبقية</div>
+    <div class="msg" id="m2"></div>
+    <div class="btns">
+      <button class="btn bgh" onclick="goPrev()">خطوة سابقة</button>
+      <button class="btn bg" onclick="doOtp()">التالي</button>
+    </div>`;
+  const inputs = [...document.querySelectorAll('#otpRow input')];
+  inputs.forEach((el, i) => {
+    el.addEventListener('input', () => {
+      el.value = el.value.replace(/\D/g,'').slice(0,1);
+      if (el.value && i < inputs.length - 1) inputs[i+1].focus();
+    });
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Backspace' && !el.value && i > 0) inputs[i-1].focus();
+    });
+  });
+  S.otpSeconds = 60;
+  clearInterval(S.otpTimer);
+  S.otpTimer = setInterval(() => {
+    S.otpSeconds = Math.max(0, S.otpSeconds - 1);
+    const mm = String(Math.floor(S.otpSeconds/60)).padStart(2,'0');
+    const ss = String(S.otpSeconds%60).padStart(2,'0');
+    const el = $('otpTimer');
+    if (el) el.textContent = `إعادة إرسال الرمز السري (OTP) ${mm}:${ss} ثواني متبقية`;
+  }, 1000);
+}
+async function doOtp(){
+  const m = $('m2'); m.className='msg'; m.textContent='';
+  const code = [...document.querySelectorAll('#otpRow input')].map(i=>i.value||'').join('');
+  if (code.length !== 6 || /\D/.test(code)) { m.className='msg err'; m.textContent='أدخل 6 أرقام'; return; }
+  show('جارٍ التحقق...');
+  try {
+    const fd = new FormData(); fd.append('otp', code);
+    const r = await fetch('/otp', {method:'POST', body:fd, credentials:'same-origin'});
+    const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
+    if (!r.ok || j?.ResultMessage?.status !== '00') {
+      m.className='msg err'; m.textContent = j?.error || j?.ResultMessage?.message || t.slice(0,220);
+      return;
+    }
+    clearInterval(S.otpTimer);
+    S.step = 3; render();
+  } finally { hide(); }
+}
+
+/* ══════════ 3 ══════════ */
+function renderStep3(){
+  $('panel').innerHTML = `
+    <h2>تحميل إثبات الشخصية</h2>
+    <p class="sub">اختر نوع الهوية لتحميلها.</p>
+    <div class="radio-pair">
+      <label><input type="radio" name="kycType" value="nid" ${S.kycMethod==='nid'?'checked':''}> رقم الهوية الوطنية</label>
+      <label><input type="radio" name="kycType" value="passport" ${S.kycMethod==='passport'?'checked':''}> الجواز</label>
+    </div>
+    <div id="kycBody"></div>
+    <div class="msg" id="m3"></div>
+    <div class="btns">
+      <button class="btn bgh" onclick="goPrev()">خطوة سابقة</button>
+      <button class="btn bg" onclick="doKyc()">التالي</button>
+    </div>`;
+  document.querySelectorAll('input[name=kycType]').forEach(r => {
+    r.addEventListener('change', () => { S.kycMethod = r.value; renderKycBody(); });
+  });
+  renderKycBody();
+}
+function renderKycBody(){
+  const b = $('kycBody');
+  if (S.kycMethod === 'nid') {
+    b.innerHTML = `
+      <div class="f"><label><span class="req">*</span> رقم الهوية الوطنية</label>
+        <input id="f_nid" maxlength="11" inputmode="numeric" value="${esc(S.nid)}" placeholder="رقم الهوية الوطنية">
+        <div style="font-size:11px;color:#c0392b;margin-top:3px">رقم الهوية الوطنية مطلوب</div></div>`;
+  } else {
+    b.innerHTML = `
+      <div class="f"><label><span class="req">*</span> صورة الجواز</label>
+        <input id="f_passport" type="file" accept="image/*"></div>`;
+  }
+}
+async function doKyc(){
+  const m = $('m3'); m.className='msg'; m.textContent='';
+  if (S.kycMethod === 'nid') {
+    const nid = $('f_nid').value.trim();
+    if (!/^\d{11}$/.test(nid)) { m.className='msg err'; m.textContent='الرقم الوطني لازم 11 رقماً'; return; }
+    S.nid = nid;
+    show('جارٍ التحقق...');
+    try {
+      const fd = new FormData(); fd.append('national_id', nid);
+      const r = await fetch('/kyc', {method:'POST', body:fd, credentials:'same-origin'});
+      const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
+      if (!r.ok || j?.ResultMessage?.status !== '00') {
+        m.className='msg err'; m.textContent = j?.error || j?.ResultMessage?.message || t.slice(0,220);
+        return;
+      }
+      S.ocr = j?.ResultMessage?.result || {};
+      S.step = 4; render();
+    } finally { hide(); }
+    return;
+  }
+  const f = $('f_passport').files[0];
+  if (!f) { m.className='msg err'; m.textContent='اختر صورة الجواز'; return; }
+  show('جارٍ ضغط الصورة ورفعها...');
+  try {
+    const b64 = await fileToB64(f, 1280, 0.85);
+    const fd = new FormData(); fd.append('passport_b64', b64);
+    const r = await fetch('/kyc-passport-b64', {method:'POST', body:fd, credentials:'same-origin'});
+    const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
+    if (!(r.ok && j?.ocr?.ResultMessage?.status === '00')) {
+      m.className='msg err'; m.textContent = j?.error || t.slice(0,220);
+      return;
+    }
+    S.ocr = j?.ocr?.ResultMessage?.result || {};
+    S.step = 4; render();
+  } finally { hide(); }
+}
+function fileToB64(file, maxSide = 1280, q = 0.85){
+  return new Promise((res, rej) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      let { width:w, height:h } = img;
+      const sc = Math.min(1, maxSide / Math.max(w, h));
+      const cw = Math.round(w*sc), ch = Math.round(h*sc);
+      const cv = document.createElement('canvas');
+      cv.width = cw; cv.height = ch;
+      cv.getContext('2d').drawImage(img, 0, 0, cw, ch);
+      res(cv.toDataURL('image/jpeg', q).split(',')[1]);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('صورة غير مدعومة')); };
+    img.src = url;
+  });
+}
+
+/* ══════════ 4 ══════════ */
+function renderStep4(){
+  $('panel').innerHTML = `
+    <h2>فيديو مباشر</h2>
+    <p class="sub">التحقق من الوجه عبر فيديو سيلفي مباشر.</p>
+    <div id="selfieIntro" class="selfie">
+      <h3>وقت السيلفي!</h3>
+      <div class="s">استعد</div>
+      <div class="rules">
+        <div>✓ إضاءة جيدة.</div>
+        <div>✓ لا توجد زينات: نظارات، قناع، قبعة.</div>
+        <div>✓ الكاميرا على مستوى العينين.</div>
+      </div>
+      <button class="btn bg" style="width:100%" onclick="startLiveness()">لنبدأ</button>
+    </div>
+    <div id="camWrap" style="display:none">
+      <div class="cam">
+        <video id="camPrev" autoplay muted playsinline></video>
+        <div class="fr"></div>
+        <div class="hint">لا يوجد تركيز الكاميرا</div>
+        <div class="rec" id="recBtn" style="display:none" onclick="stopRec()"><div class="sq"></div></div>
+      </div>
+      <div class="msg" id="m4"></div>
+      <div class="btns">
+        <button class="btn bgh" onclick="goPrev()">خطوة سابقة</button>
+        <button class="btn bg" id="btnRec" style="display:none" onclick="startRec()">تسجيل</button>
+      </div>
+    </div>`;
+}
+async function startLiveness(){
+  show('جارٍ بدء Liveness...');
+  try {
+    const r = await fetch('/liveness-start', {method:'POST', credentials:'same-origin'});
+    const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
+    if (!r.ok || !j?.transactionId) {
+      $('selfieIntro').insertAdjacentHTML('beforeend', `<div class="msg err">${esc(j?.error || t.slice(0,200))}</div>`);
+      return;
+    }
+    S.livenessTx = j.transactionId;
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({
+        video:{ facingMode:'user', width:{ideal:720}, height:{ideal:960} }, audio:false
+      });
+      S.streams = st;
+      $('camPrev').srcObject = st;
+      await $('camPrev').play().catch(()=>{});
+    } catch (e) {
+      $('selfieIntro').insertAdjacentHTML('beforeend', `<div class="msg err">فشل فتح الكاميرا: ${esc(e.message)}</div>`);
+      return;
+    }
+    $('selfieIntro').style.display = 'none';
+    $('camWrap').style.display = 'block';
+    $('btnRec').style.display = 'inline-flex';
+  } finally { hide(); }
+}
+function startRec(){
+  if (!S.streams) return;
+  $('btnRec').style.display = 'none';
+  $('recBtn').style.display = 'flex';
+  const chunks = [];
+  try { S.recorder = new MediaRecorder(S.streams, { mimeType:'video/webm;codecs=vp8', videoBitsPerSecond: 800000 }); }
+  catch (e) { S.recorder = new MediaRecorder(S.streams); }
+  S.recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  S.recorder.onstop = async () => {
+    const blob = new Blob(chunks, { type:'video/webm' });
+    S.livenessBlob = blob;
+    await uploadVideo(blob);
+  };
+  S.recorder.start();
+  setTimeout(stopRec, 6000);
+}
+function stopRec(){ if (S.recorder?.state === 'recording') S.recorder.stop(); }
+async function uploadVideo(blob){
+  show('جارٍ رفع الفيديو...');
+  try {
+    const r = await fetch('/liveness-video', {
+      method:'POST', body:blob,
+      headers:{'Content-Type':'application/octet-stream'},
+      credentials:'same-origin'
+    });
+    const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
+    if (!r.ok) {
+      $('m4').className='msg err'; $('m4').textContent = j?.error || t.slice(0,200);
+      $('btnRec').style.display = 'inline-flex';
+      return;
+    }
+    show('جارٍ تحليل Liveness...');
+    await fetch('/liveness-result', {method:'POST', credentials:'same-origin'});
+    show('جارٍ Face Match...');
+    await fetch('/face-match', {method:'POST', credentials:'same-origin'});
+    show('جارٍ جلب النتيجة...');
+    const fr = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
+    const fj = await fr.json().catch(()=>({}));
+    S.fvstatus = !!fj.fvstatus;
+    S.fvconfidence = fj.fvconfidence ?? null;
+    S.liveness_ok = !!fj.liveness_ok;
+    if (fj.raw) S.ocr = fj.raw;
+    if (!S.fvstatus) {
+      $('m4').className='msg err';
+      $('m4').textContent = `التحقق من الوجه لم يُقبل (ثقة: ${S.fvconfidence ?? 0}). أعد المحاولة.`;
+      $('btnRec').style.display = 'inline-flex';
+      return;
+    }
+    if (S.streams) S.streams.getTracks().forEach(t=>t.stop());
+    S.step = 5; render();
+  } finally { hide(); }
+}
+
+/* ══════════ 5 ══════════ */
+function usQ(name, text){
+  return `<div class="us"><div class="q">${esc(text)}</div>
+    <div class="o">
+      <label><input type="radio" name="${name}" value="no" checked> لا</label>
+      <label><input type="radio" name="${name}" value="yes"> نعم</label>
+    </div></div>`;
+}
+function renderStep5(){
+  const o = S.ocr || {};
+  const en1 = o['SUDANPASSPORT - E_first_name'] || '';
+  const en2 = o['SUDANPASSPORT - E_second_name'] || '';
+  const en3 = o['SUDANPASSPORT - E_third_name'] || '';
+  const en4 = o['SUDANPASSPORT - E_last_name'] || '';
+  const doc = o['SUDANPASSPORT - Passport_Num'] || o['SUDANPASSPORT - NID_Num'] || '';
+  const iss = o['SUDANPASSPORT - ISSUE_DATE'] || '';
+  const exp = o['SUDANPASSPORT - Expiry_DATE'] || '';
+  const poi = o['SUDANPASSPORT - POI'] || '';
+  const nat = o['SUDANPASSPORT - Sudan'] || o['SUDANPASSPORT - Nationality'] || 'السودان';
+  const fv = S.fvstatus ? '100' : (S.fvconfidence ?? 0);
+
+  $('panel').innerHTML = `
+    <h2>استمارة البنك</h2>
+    <p class="sub">أملأ بيانات الاستمارة المطلوبة — كل الحقول ترسل مباشرة لسيرفر البنك.</p>
+    <div class="f"><label>مطابقة الوجه: ${esc(fv)}</label></div>
+    <div class="f"><label><span class="req">*</span> نوع الحساب</label>
+      <input value="حساب توفير/ إدخاري" readonly></div>
+    <div class="f"><label><span class="req">*</span> الفرع</label>
+      <input value="الرميلة" readonly></div>
+
+    <div style="border-top:1px solid #e7e2d4;margin:18px 0 14px"></div>
+    <h2 style="font-size:14px">تفاصيل مستند إثبات الهوية</h2>
+    <div class="f"><label><span class="req">*</span> تاريخ الاصدار</label>
+      <input id="f_issue_date" value="${esc(iss)}" readonly></div>
+    <div class="f"><label><span class="req">*</span> تاريخ انتهاء الصلاحية</label>
+      <input id="f_expiry_date" value="${esc(exp)}" readonly></div>
+    <div class="f"><label><span class="req">*</span> رقم إثبات الهوية</label>
+      <input id="f_doc_number" value="${esc(doc)}" readonly></div>
+    <div class="f"><label><span class="req">*</span> مكان الإصدار</label>
+      <input id="f_issue_place" value="${esc(poi)}" readonly></div>
+
+    <div style="border-top:1px solid #e7e2d4;margin:18px 0 14px"></div>
+    <h2 style="font-size:14px">تفاصيل العميل</h2>
+    <div class="f"><label><span class="req">*</span> الاسم بالانجليزية</label>
+      <input id="f_en1" value="${esc(en1)}" placeholder="الاسم الأول"></div>
+    <div class="f"><input id="f_en2" value="${esc(en2)}" placeholder="الاسم الثاني"></div>
+    <div class="f"><input id="f_en3" value="${esc(en3)}" placeholder="الاسم الثالث"></div>
+    <div class="f"><input id="f_en4" value="${esc(en4)}" placeholder="الاسم الأخير"></div>
+
+    <div class="f"><label><span class="req">*</span> بلد الاقامة</label>
+      <input id="f_nationality" value="${esc(nat)}"></div>
+    <div class="f"><label><span class="req">*</span> المدينة</label>
+      <input id="f_city" value="الخرطوم"></div>
+    <div class="f"><label>المنطقة</label>
+      <input id="f_district" value="الشهداء وسوبا"></div>
+    <div class="f"><label>تفاصيل العنوان</label>
+      <input id="f_address_details" value="${esc(o['SUDANPASSPORT - CustomerAddress'] || '')}"></div>
+
+    <div class="f"><label><span class="req">*</span> المستوى التعليمي</label>
+      <select id="f_education"><option value="">قم بالاختيار من القائمة</option>
+        <option>ثانوي</option><option>دبلوم</option><option>بكالريوس</option><option>ماجستير</option><option>دكتوراه</option></select></div>
+    <div class="f"><label><span class="req">*</span> طبيعة العمل</label>
+      <select id="f_employment"><option value="">قم بالاختيار من القائمة</option>
+        <option>موظف</option><option>عامل حر</option><option>تاجر</option><option>طالب</option><option>غير موظف</option></select></div>
+    <div class="f"><label><span class="req">*</span> مصدر الدخل الاساسي</label>
+      <select id="f_income_source"><option value="">قم بالاختيار من القائمة</option>
+        <option>الراتب</option><option>تجارة</option><option>تحويلات</option><option>زراعة</option><option>أخرى</option></select></div>
+    <div class="f"><label>مصدر دخل إضافي</label>
+      <input id="f_additional_income" placeholder="أدخل مصدر دخل إضافي"></div>
+    <div class="f"><label><span class="req">*</span> الدخل الشهري</label>
+      <input id="f_monthly_income" type="number" placeholder="أدخل الدخل الشهري"></div>
+    <div class="f"><label>جهة العمل</label>
+      <input id="f_employer" placeholder="اسم جهة العمل"></div>
+    <div class="f"><label><span class="req">*</span> الحالة الاجتماعية</label>
+      <select id="f_marital"><option value="">قم بالاختيار من القائمة</option>
+        <option>أعزب</option><option>متزوج</option><option>مطلق</option><option>أرمل</option></select></div>
+    <div class="f"><label>العملة</label>
+      <input id="f_currency" value="SDG"></div>
+
+    <div style="border-top:1px solid #e7e2d4;margin:18px 0 14px"></div>
+    ${usQ('us_pol','هل تشغل حالياً أو أي وقت سابق أي منصب سياسي حي أو كنت البك أي مهام عامة في أي دولة؟')}
+    ${usQ('us_rel','هل لديك أقارب من الدرجة الأولى يشغلون منصباً سياسياً (حالياً أو سابقاً)')}
+    ${usQ('us_cit','هل أنت مواطن أمريكي أو هل تحمل بطاقة إقامة دائمة في الولايات المتحدة؟')}
+    ${usQ('us_born','هل أنت مولود في الولايات المتحدة')}
+    ${usQ('us_address','هل لديك عنوان مراسلة/ أو بواسطة عنوان/ أو صندوق بريد في الولايات المتحدة')}
+    ${usQ('us_phone','هل لديك رقم هاتف في الولايات المتحدة الأمريكية؟')}
+    ${usQ('us_transfer','هل أصدرت أي تعليمات ثابتة لتحويل أموال من حسابك الى الولايات المتحدة')}
+    ${usQ('us_poa','هل لديك توكيل رسمي او سلطة توقيع ممنوحة لشخص مقيم في الولايات المتحدة الأمريكية؟')}
+
+    <div style="border-top:1px solid #e7e2d4;margin:18px 0 14px"></div>
+    <h2 style="font-size:14px">التوقيع</h2>
+    <div class="drop" onclick="$('f_sig').click()">
+      <div class="ic">⬆</div>
+      <div class="lb">اسحب الملفات للتحميل</div>
+      <div class="h">تنبيه: قم بالتوقيع 3 مرات على ورقة بيضاء توقيع متشابه ثم قم بتحميل الملف.<br>
+        <span class="b">يدعم ملفات PDF , PNG , JPG و JPEG</span></div>
+      <button type="button" class="btn bgr" style="margin-top:10px" onclick="event.stopPropagation();$('f_sig').click()">اختر الملف</button>
+    </div>
+    <input id="f_sig" type="file" accept="image/*,application/pdf" style="display:none" onchange="onSig(event)">
+    <div class="fp" id="sigProg">
+      <div class="r"><span id="sigName">original.jpg</span><span id="sigPct">0%</span></div>
+      <div class="bar"><i id="sigBar"></i></div>
+    </div>
+
+    <div class="msg" id="m5"></div>
+    <div class="btns" style="justify-content:space-between">
+      <button class="btn bgh" onclick="goPrev()">خطوة سابقة</button>
+      <button class="btn bg" onclick="doCreate()">إرسال</button>
+    </div>`;
+}
+function onSig(e){
+  const f = e.target.files[0]; if (!f) return;
+  S.signatureFile = f;
+  $('sigProg').style.display = 'block';
+  $('sigName').textContent = f.name + ' ' + (f.size/1024/1024).toFixed(2) + ' MB';
+  let pct = 0;
+  const iv = setInterval(() => {
+    pct = Math.min(100, pct + 10);
+    $('sigPct').textContent = pct + '% done';
+    $('sigBar').style.width = pct + '%';
+    if (pct >= 100) clearInterval(iv);
+  }, 80);
+}
+async function doCreate(){
+  const m = $('m5'); m.className='msg'; m.textContent='';
+  if (!S.signatureFile) { m.className='msg err'; m.textContent='ارفع صورة التوقيع أولاً'; return; }
+  show('جارٍ إرسال البيانات وإنشاء الحساب...');
+  try {
+    const fd = new FormData();
+    const map = {
+      issue_date:'f_issue_date', expiry_date:'f_expiry_date',
+      doc_number:'f_doc_number', issue_place:'f_issue_place',
+      en1:'f_en1', en2:'f_en2', en3:'f_en3', en4:'f_en4',
+      nationality:'f_nationality',
+      city:'f_city', district:'f_district', address_details:'f_address_details',
+      education:'f_education', employment:'f_employment',
+      income_source:'f_income_source', additional_income:'f_additional_income',
+      monthly_income:'f_monthly_income', employer:'f_employer',
+      marital:'f_marital', currency:'f_currency'
+    };
+    Object.entries(map).forEach(([k,id]) => {
+      const el = $(id); if (el && el.value) fd.append(k, el.value);
+    });
+    document.querySelectorAll('input[type=radio]:checked').forEach(r => fd.append(r.name, r.value));
+    fd.append('signature', S.signatureFile);
+
+    const r1 = await fetch('/submit-details', {method:'POST', body:fd, credentials:'same-origin'});
+    if (!r1.ok) { m.className='msg err'; m.textContent='فشل حفظ البيانات'; return; }
+
+    const r2 = await fetch('/create-customer-account', {method:'POST', credentials:'same-origin'});
+    const t2 = await r2.text(); let j2=null; try { j2 = JSON.parse(t2); } catch {}
+    if (!r2.ok) {
+      m.className='msg err';
+      m.textContent = j2?.error || j2?.ResultMessage?.message || t2.slice(0,220);
+      return;
+    }
+    m.className='msg ok'; m.textContent='تم إنشاء الحساب بنجاح!';
+  } finally { hide(); }
+}
+
+function render(){
+  setProgress();
+  if (S.step === 1) renderStep1();
+  else if (S.step === 2) renderStep2();
+  else if (S.step === 3) renderStep3();
+  else if (S.step === 4) renderStep4();
+  else renderStep5();
+  window.scrollTo({top:0, behavior:'smooth'});
+}
+render();
+</script>
+</body>
+</html>"""
+
+
+@app.route("/")
+@app.route("/ui")
+def index():
+    return Response(_INDEX_HTML, mimetype="text/html; charset=utf-8")
+
+
+@app.route("/ping")
+def ping():
+    return "pong", 200
+
+
+@app.route("/healthz")
+def healthz():
+    return jsonify({"ok": True, "ts": int(time.time()),
+                    "heif": _HAS_HEIF, "ecdsa": _HAS_ECDSA})
+
+
+@app.route("/register", methods=["POST"])
+def register():
+    mobile = normalize_mobile(request.form.get("mobile", ""))
+    email = request.form.get("email", "").strip()
+    if not mobile or not email:
+        return "mobile/email مطلوبين", 400
+    s = get_session()
+    cap = s.get(UA_BASE + "generate_captcha_img/", timeout=30).json()
+    if cap.get("ResultMessage", {}).get("status") != "00":
+        return "فشل الكابتشا", 400
+    token = cap["ResultMessage"]["captcha_token"]
+    r = s.post(UA_BASE + "new-user-details/", json={
+        "MobileNumber": mobile, "email": email,
+        "captcha": decode_captcha(token), "language": "Arabic", "token": token,
+    }, timeout=30)
+    j = r.json()
+    if j.get("ResultMessage", {}).get("status") != "00":
+        return "فشل التسجيل: " + json.dumps(j.get("ResultMessage", {}), ensure_ascii=False), 400
+    uid = j["ResultMessage"]["UserId"]
+    session.update(user_id=uid, mobile=mobile, email=email)
+    _SESSIONS[uid] = s
+    get_client_key(uid)
+    return jsonify({"ok": True, "UserId": uid})
+
+
+@app.route("/otp", methods=["POST"])
+def otp():
+    code = request.form.get("otp", "").strip()
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    s = get_session(uid)
+    r = s.post(UA_BASE + "ValidateOTP/", json={
+        "MailToAddress": session.get("email", ""),
+        "OTPNumber": code,
+        "SMSToAddress": session.get("mobile", ""),
+        "UserID": uid, "language": "Arabic",
+    }, timeout=30)
+    return jresp(r)
+
+
+@app.route("/kyc", methods=["POST"])
+def kyc():
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    nid = request.form.get("national_id", "").strip()
+    if not nid:
+        return "الرقم الوطني مطلوب", 400
+    session["kyc_method"] = "nid"
+    session["scrutinydoctype"] = "SudanNationalIdFront"
+    s = get_session(uid)
+    r = s.post(UA_BASE + "FetchNID_data/", json={
+        "UserID": uid, "UserName": "", "UserFirstName": "",
+        "UserSecondName": "", "UserThirdName": "", "UserFourthName": "",
+        "NationalID": nid,
+        "UserMobile": normalize_mobile(session.get("mobile", "")),
+        "UserEmail": session.get("email", ""),
+        "RequestSource": "OCREngine", "language": "Arabic",
+    }, timeout=30)
+    j = r.json()
+    if j.get("ResultMessage", {}).get("status") == "00":
+        session["ocr"] = j.get("ResultMessage", {}).get("result", {})
+    new_uid = j.get("ResultMessage", {}).get("UserId") or j.get("ResultMessage", {}).get("UserID")
+    if new_uid and new_uid != uid:
+        session["user_id"] = new_uid
+        _SESSIONS[new_uid] = s
+    return jresp(r)
+
+
+@app.route("/kyc-passport-b64", methods=["POST"])
+def kyc_passport_b64():
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    b64 = request.form.get("passport_b64", "").strip()
+    if not b64:
+        return "لا توجد صورة", 400
+    b64 = compress_image_b64(b64, 1280, 85)
+    session["kyc_method"] = "passport"
+    session["scrutinydoctype"] = "SudanPassport"
+    s = get_session(uid)
+
+    upload_shapes = [
+        {"UserID": uid, "language": "Arabic", "data": {"SudanPassport": b64}},
+        {"UserID": uid, "language": "Arabic", "SudanPassport": b64},
+        {"UserID": uid, "language": "Arabic", "data": [{"Doctype": "SudanPassport", "File": b64}]},
+        {"UserID": uid, "language": "Arabic", "Doctype": "SudanPassport", "File": b64},
+    ]
+    upload_ok = False; upload_resp = None; attempts = []
+    for i, shape in enumerate(upload_shapes):
+        try:
+            r = s.post(UA_BASE + "upload-multiple/", json=shape, timeout=90)
+        except Exception as e:
+            attempts.append(f"shape[{i}] net: {e}"); continue
+        if r.status_code == 413:
+            return json.dumps({"stage":"upload","error":"413 من سيرفر البنك"}, ensure_ascii=False), 413
+        try:
+            j = r.json()
+        except Exception:
+            attempts.append(f"shape[{i}] non-json: {r.text[:200]}"); continue
+        if j.get("ResultMessage", {}).get("status") == "00":
+            upload_ok = True; upload_resp = j; break
+        attempts.append(f"shape[{i}] status={j.get('ResultMessage', {}).get('status')}")
+    if not upload_ok:
+        return json.dumps({"stage":"upload","error":"فشل الرفع","attempts":attempts}, ensure_ascii=False, indent=2), 400
+
+    process_shapes = [
+        {"UserID": uid, "Doctype": ["SudanPassport"], "language": "Arabic"},
+        {"UserID": uid, "Doctype": "SudanPassport", "language": "Arabic"},
+        {"UserID": uid, "language": "Arabic"},
+        {"UserID": uid, "language": "Arabic", "FileType": "SudanPassport"},
+        {"UserID": uid, "language": "Arabic", "Doctype": ["Passport"], "FileType": "SudanPassport"},
+    ]
+    process_ok = False; process_resp = None; pattempts = []
+    for i, shape in enumerate(process_shapes):
+        try:
+            r2 = s.post(UA_BASE + "process_files_reg/", json=shape, timeout=60)
+        except Exception as e:
+            pattempts.append(f"shape[{i}] net: {e}"); continue
+        try:
+            j2 = r2.json()
+        except Exception:
+            pattempts.append(f"shape[{i}] non-json: {r2.text[:200]}"); continue
+        if j2.get("ResultMessage", {}).get("status") == "00":
+            process_ok = True; process_resp = j2
+            session["ocr"] = j2.get("ResultMessage", {}).get("result", {})
+            break
+        pattempts.append(f"shape[{i}] status={j2.get('ResultMessage', {}).get('status')}")
+    if not process_ok:
+        return json.dumps({"stage":"process","upload":upload_resp,"error":"فشل OCR","attempts":pattempts}, ensure_ascii=False, indent=2), 400
+
+    return json.dumps({"upload": upload_resp, "ocr": process_resp}, ensure_ascii=False, indent=2), 200
+
+
+@app.route("/liveness-start", methods=["POST"])
+def liveness_start():
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    s = get_session(uid)
+    front_id = hashlib.sha256(b"camera 1, facing front").hexdigest()
+    back_id = hashlib.sha256(b"camera 0, facing back").hexdigest()
+    front_gid = hashlib.sha256(os.urandom(32) + b"front").hexdigest()
+    back_gid = hashlib.sha256(os.urandom(32) + b"back").hexdigest()
+    cameras = [
+        {"cameraID": front_id, "label": "camera 1, facing front", "groupId": front_gid, "facing": "front"},
+        {"cameraID": back_id, "label": "camera 0, facing back", "groupId": back_gid, "facing": "back"},
+    ]
+    body = {
+        "type": 1, "tag": "", "tenant": None, "env": None,
+        "metadata": {
+            "platform": "Web", "osVersion": "12.0.0", "sdkVersion": "8.5",
+            "hostAppId": BASE, "userID": uid,
+            "deviceModel": "Android/12.0.0 Chrome/159.0.0.0",
+            "hostAppVersion": "Chrome/159.0.0.0",
+            "rawCH": {
+                "brands": [
+                    {"brand": "Google Chrome", "version": "159"},
+                    {"brand": "Not/A)Brand", "version": "8"},
+                    {"brand": "Chromium", "version": "159"},
+                ],
+                "mobile": True, "platform": "Android", "platformVersion": "12.0.0",
+            },
+            "cameraState": cameras, "serviceUrl": LV_BASE,
+            "currentCameraInfo": {"cameraID": front_id},
+            "rawUA": s.headers["User-Agent"], "ramTotalGB": 8,
+        },
+    }
+    r = s.post(LV_BASE + "/api/v2/liveness/start", json=body, timeout=30)
+    j = r.json()
+    tx = j.get("transactionId") or j.get("ResultMessage", {}).get("transactionId")
+    pk = j.get("publicKey") or j.get("ResultMessage", {}).get("publicKey")
+    sid = j.get("sessionId") or j.get("ResultMessage", {}).get("sessionId")
+    pin = (j.get("config") or {}).get("pin") if isinstance(j.get("config"), dict) else None
+    if tx: session["liveness_tx"] = tx
+    if sid: session["liveness_sid"] = sid
+    if pk: session["liveness_pubkey"] = pk
+    if pin: session["liveness_pin"] = pin
+    return jsonify({
+        "transactionId": tx, "publicKey": pk, "sessionId": sid,
+        "tag": "liveness_default", "serviceUrl": REGULA_BASE, "raw": j,
+    }), (200 if r.ok else 400)
+
+
+@app.route("/liveness-video", methods=["POST"])
+def liveness_video():
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة liveness", 400
+    raw = request.get_data()
+    if not raw:
+        vf = request.files.get("video")
+        if vf: raw = vf.read()
+    if not raw or len(raw) < 100:
+        return "لا يوجد فيديو", 400
+    _VIDEO_RAW[uid] = raw
+    s = get_session(uid)
+    r = s.post(LV_BASE + "/api/v2/liveness/video",
+               params={"transactionId": tx, "tag": "liveness_default"},
+               data=raw, headers={"Content-Type": None}, timeout=180)
+    return json.dumps({"status": r.status_code, "ok": r.ok}, ensure_ascii=False), (200 if r.ok else 400)
+
+
+@app.route("/liveness-result", methods=["POST"])
+def liveness_result():
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة liveness", 400
+    body = request.get_data() or _VIDEO_RAW.get(uid, b"")
+    s = get_session(uid); _, header = get_client_key(uid)
+    sig = hashlib.sha256(tx.encode() + (body or b"")).hexdigest().upper()
+    r = s.post(LV_BASE + "/api/v2/liveness",
+               params={"sig": sig, "transactionId": tx},
+               data=body or b"",
+               headers={"X-CLIENT-KEY": header, "Content-Type": None},
+               timeout=180)
+    try:
+        j = r.json() if r.text else {}
+    except Exception:
+        j = {"raw": r.text[:400]}
+    if isinstance(j, dict):
+        if j.get("sessionId"): session["liveness_sid"] = j["sessionId"]
+        if j.get("tag"): session["liveness_tag"] = j["tag"]
+    return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
+
+
+@app.route("/face-match", methods=["POST"])
+def face_match():
+    uid = session.get("user_id"); tx = session.get("liveness_tx")
+    if not uid or not tx:
+        return "لا توجد جلسة/transaction", 400
+    doctype = session.get("scrutinydoctype", "")
+    if not doctype and session.get("kyc_method") == "passport":
+        doctype = "SudanPassport"
+    if not doctype:
+        doctype = "SudanNationalIdFront"
+    s = get_session(uid)
+    r = s.post(UA_BASE + "face_match_reg/", json={
+        "UserID": uid, "scrutinydoctype": doctype,
+        "language": "Arabic", "transactionId": tx,
+    }, timeout=60)
+    return jresp(r)
+
+
+@app.route("/fetch-result", methods=["POST"])
+def fetch_result():
+    uid = session.get("user_id")
+    if not uid:
+        return jsonify({"error": "no session"}), 400
+    s = get_session(uid)
+    r = s.post(UA_BASE + "fetch-result/", json={"UserID": uid, "language": "Arabic"}, timeout=30)
+    j = r.json()
+    res = j.get("ResultMessage", {}).get("result", {}) or {}
+    session["fetch_result"] = res
+    session["liveness_ok"] = res.get("SUDANPASSPORT - livenessStatus") == "True"
+    session["fvstatus"] = bool(res.get("SUDANPASSPORT - fvstatus"))
+    session["fvconfidence"] = res.get("SUDANPASSPORT - fvconfidence")
+    return jsonify({
+        "fvstatus": session["fvstatus"],
+        "fvconfidence": session["fvconfidence"],
+        "liveness_ok": session["liveness_ok"],
+        "raw": res,
+    })
+
+
+@app.route("/form-data", methods=["POST"])
+def form_data():
+    uid = session.get("user_id")
+    if not uid:
+        return jsonify({"error": "no session"}), 400
+    values, locked, ocr, d = server_form_values()
+    public = {k: v for k, v in values.items() if not k.startswith("_")}
+    return jsonify({
+        "values": public, "locked": locked,
+        "en_from_doc": bool(public.get("en1") or public.get("en2") or public.get("en3") or public.get("en4")),
+        "fvconfidence": session.get("fvconfidence"),
+        "fvstatus": session.get("fvstatus"),
+        "liveness_ok": session.get("liveness_ok"),
+        "raw_ocr": ocr,
+    })
+
+
+@app.route("/submit-details", methods=["POST"])
+def submit_details():
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    keys = [
+        "birth_country", "nationality", "residence", "education", "employment",
+        "income_source", "additional_income", "monthly_income",
+        "marital", "employer", "currency", "cif_type",
+        "us_pol", "us_rel", "us_cit", "us_born",
+        "us_address", "us_phone", "us_transfer", "us_poa",
+        "account_type", "branch", "issue_date", "expiry_date",
+        "doc_number", "issue_place", "en1", "en2", "en3", "en4",
+        "city", "district", "address_details",
+        "no_spouse", "no_children", "language",
+    ]
+    details = dict(session.get("details") or {})
+    for k in keys:
+        v = request.form.get(k, "")
+        if v != "":
+            details[k] = v
+    session["details"] = details
+    sig = request.files.get("signature")
+    if sig:
+        session["signature_b64"] = base64.b64encode(sig.read()).decode("ascii")
+    return jsonify({"ok": True, "saved_count": len(details), "has_signature": bool(sig)})
+
+
+@app.route("/create-customer-account", methods=["POST"])
+def create_account():
+    uid = session.get("user_id")
+    if not uid:
+        return "لا توجد جلسة", 400
+    if not session.get("fvstatus"):
+        return json.dumps({
+            "error": "face verify failed",
+            "fvconfidence": session.get("fvconfidence"),
+            "hint": "لم يُقبل التحقق من الوجه. أعد تشغيل التحقق.",
+        }, ensure_ascii=False, indent=2), 400
+
+    s = get_session(uid)
+    payload = empty_payload(uid)
+    values, _, ocr, d = server_form_values()
+
+    def yn(key):
+        v = str(d.get(key, "")).lower()
+        return "نعم" if v in ("yes", "1", "true", "نعم") else "لا"
+
+    en = [values["en1"], values["en2"], values["en3"], values["en4"]]
+    ar = (values.get("_full_ar") or ocr.get("SUDANPASSPORT - CustomerFullNameAr") or "").split()
+    ar += [""] * (4 - len(ar))
+
+    FILL = {
+        "FirstName in English": en[0], "SecondName in English": en[1],
+        "ThirdName in English": en[2], "LastName in English": en[3],
+        "FirstName in Arabic": ar[0], "SecondName in Arabic": ar[1],
+        "ThirdName in Arabic": ar[2], "LastName in Arabic": ar[3],
+        "Customer's FullName": values.get("_full_ar") or ocr.get("SUDANPASSPORT - FULLNAME", ""),
+        "Mother's FullName": values.get("_mother_ar") or ocr.get("SUDANPASSPORT - CustomerMotherFullNameAr", ""),
+        "National ID No": values.get("_nid") or values["doc_number"],
+        "Date of Birth": values["dob"],
+        "Gender": values.get("_gender", "ذكر"),
+        "Area": d.get("area", "الخرطوم"),
+        "City": d.get("city", "الخرطوم"),
+        "District": d.get("district", "الشهداء وسوبا"),
+        "Details(Street, Block, House No etc)": d.get("address_details")
+            or values.get("_address") or ocr.get("SUDANPASSPORT - CustomerAddress", ""),
+        "Country of Birth": values["birth_country"],
+        "Nationality": values["nationality"],
+        "Country of Residence": d.get("residence", values["nationality"]),
+        "Educational Qualification": d.get("education", "بكالريوس"),
+        "Employment Status": d.get("employment", "موظف"),
+        "Primary Source of Income": d.get("income_source", "الراتب"),
+        "Additional Income Source": d.get("additional_income", ""),
+        "Monthly Income": d.get("monthly_income", ""),
+        "Marital Status": d.get("marital", values.get("marital") or "أعزب"),
+        "Employer Name": d.get("employer", ""),
+        "No of Spouse": d.get("no_spouse", "0"),
+        "No of Children": d.get("no_children", "0"),
+        "Currency(s)": d.get("currency", "SDG"),
+        "CIF Type": d.get("cif_type", "Individual"),
+        "Account Type": d.get("account_type", values.get("account_type")),
+        "Branch": d.get("branch", values.get("branch")),
+        "Language Preference": d.get("language", "Arabic"),
+        "Politically Exposed": yn("us_pol"),
+        "First Degree Relative Politically Exposed": yn("us_rel"),
+        "US Citizen": yn("us_cit"),
+        "US Born": yn("us_born"),
+        "US Address": yn("us_address"),
+        "US Phone": yn("us_phone"),
+        "US Transfer": yn("us_transfer"),
+        "US Power of Attorney": yn("us_poa"),
+    }
+    for item in payload["formjson"]["customerdetails"]:
+        q = item["Question"]
+        if q in FILL:
+            item["Answer"] = FILL[q] or ""
+    if session.get("signature_b64"):
+        payload["Signature"] = session["signature_b64"]
+
+    r = s.post(UA_BASE + "create-customer-account/",
+               data=json.dumps(payload, ensure_ascii=False),
+               headers={"Content-Type": "application/json"},
+               timeout=300)
+    return jresp(r, ok_status=False)
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "5000"))
+    host = os.environ.get("HOST", "0.0.0.0")
+    print(f"[*] BOK + Regula bridge on http://{host}:{port}", flush=True)
+    print(f"[*] ecdsa={_HAS_ECDSA} heif={_HAS_HEIF}", flush=True)
+    app.run(host=host, port=port, debug=False, threaded=True)
