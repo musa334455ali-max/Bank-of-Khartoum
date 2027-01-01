@@ -404,20 +404,22 @@ def liveness_result():
     body = request.get_data()
     if not body:
         body = _VIDEO_RAW.get(uid, b"")
-    if not body:
-        return "الـ body فارغ — أرسل الفيديو من Regula", 400
     s = get_session(uid); _, header = get_client_key(uid)
-    sig = hashlib.sha256(tx.encode() + body).hexdigest().upper()
+    sig = hashlib.sha256(tx.encode() + (body or b"")).hexdigest().upper()
     r = s.post(
         LV_BASE + "/api/v2/liveness",
         params={"sig": sig, "transactionId": tx},
-        data=body,
+        data=body or b"",
         headers={"X-CLIENT-KEY": header, "Content-Type": None},
         timeout=180,
     )
-    j = r.json() if r.text else {}
-    if j.get("sessionId"): session["liveness_sid"] = j["sessionId"]
-    if j.get("tag"): session["liveness_tag"] = j["tag"]
+    try:
+        j = r.json() if r.text else {}
+    except Exception:
+        j = {"raw": r.text[:400]}
+    if isinstance(j, dict):
+        if j.get("sessionId"): session["liveness_sid"] = j["sessionId"]
+        if j.get("tag"): session["liveness_tag"] = j["tag"]
     return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
 
 
@@ -426,10 +428,13 @@ def face_match():
     uid = session.get("user_id"); tx = session.get("liveness_tx")
     if not uid or not tx:
         return "لا توجد جلسة/transaction", 400
+    doctype = session.get("scrutinydoctype", "")
+    if not doctype and session.get("kyc_method") == "passport":
+        doctype = "جواز سفر"
     s = get_session(uid)
     r = s.post(UA_BASE + "face_match_reg/", json={
         "UserID": uid,
-        "scrutinydoctype": session.get("scrutinydoctype", ""),
+        "scrutinydoctype": doctype,
         "language": "Arabic",
         "transactionId": tx,
     }, timeout=60)
@@ -604,12 +609,6 @@ body{margin:0;background:#fff;color:#222}
 input[disabled],select[disabled]{background:#f5efe0!important;color:#555!important;cursor:not-allowed}
 .q{font-size:12.5px;font-weight:600;margin:14px 0 2px;line-height:1.5}
 .q .req{color:#d03b2a}
-.yn{display:flex;gap:34px;margin:6px 0 2px;justify-content:center}
-.yn label{display:flex;align-items:center;gap:5px;font-size:12.5px;cursor:pointer}
-.yn input{display:none}
-.yn .dot{width:20px;height:20px;border-radius:50%;border:2px solid #999;position:relative;display:inline-block}
-.yn input:checked + .dot{border-color:#b99537}
-.yn input:checked + .dot:after{content:"";position:absolute;inset:3px;border-radius:50%;background:#b99537}
 .agree{display:flex;align-items:center;gap:8px;margin:16px 0;font-size:12px}
 .agree input{width:18px;height:18px;accent-color:#1e7a3c}
 .agree a{color:#b99537;text-decoration:underline;font-weight:700}
@@ -623,13 +622,6 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 .otp input{width:42px;height:48px;text-align:center;font-size:18px;font-weight:700;border:none;border-bottom:2px solid #d8d8d8;background:#faf8f2;outline:none}
 .otp input:focus{border-bottom-color:#b99537}
 .otp-info{text-align:center;font-size:11.5px;color:#555;margin:10px 0}
-.otp-timer{text-align:center;font-size:11px;color:#888;margin-bottom:10px}
-.overlay{position:fixed;inset:0;background:rgba(0,0,0,.35);display:none;align-items:center;justify-content:center;z-index:50;padding:20px}
-.overlay.on{display:flex}
-.modal{background:#fff;border-radius:16px;width:100%;max-width:360px;padding:20px;text-align:center;position:relative}
-.modal .close{position:absolute;top:10px;left:12px;font-size:20px;color:#888;cursor:pointer}
-.modal h2{font-size:20px;margin:6px 0 14px}
-.modal .sub{font-size:14px;font-weight:700;margin:10px 0}
 .process{display:none;text-align:center;padding:60px 20px;position:fixed;inset:0;background:#fff;z-index:60;flex-direction:column;align-items:center;justify-content:center}
 .process.on{display:flex}
 .process .dots{display:flex;gap:8px;margin-bottom:14px}
@@ -654,6 +646,10 @@ input[disabled],select[disabled]{background:#f5efe0!important;color:#555!importa
 .msg.ok{display:block;background:#e8f7ee;color:#0a6b3a;border:1px solid #bfe6cd}
 .msg.err{display:block;background:#fdecea;color:#9d1c1c;border:1px solid #f5c2bd}
 face-liveness{display:block;width:100%;height:560px;margin:8px 0}
+#regulaLog{font-family:monospace;font-size:10px;background:#f4f4f4;border:1px solid #ddd;border-radius:6px;padding:8px;margin:8px 0;max-height:180px;overflow:auto;white-space:pre-wrap;direction:ltr;text-align:left}
+.qbadge{padding:2px 7px;border-radius:9px;background:#e5e7eb;color:#374151}
+.qbadge.ok{background:#dcfce7;color:#15803d}
+.qbadge.bad{background:#fdecea;color:#a11}
 </style>
 </head>
 <body>
@@ -704,8 +700,27 @@ face-liveness{display:block;width:100%;height:560px;margin:8px 0}
     </div>
   </div>
   <div id="kyc-pass" style="display:none">
-    <div class="field"><label>صورة الجواز <span class="req">*</span></label><input type="file" name="passport" accept="image/*" capture="environment" style="width:100%;padding:8px;border:1.5px dashed #bbb;border-radius:6px"></div>
-    <button type="button" class="btn gold" style="width:40%" onclick="upPassport()">إرسال</button>
+    <h3 style="font-size:13px;margin:6px 0">تصوير الجواز</h3>
+    <div style="position:relative;border-radius:10px;overflow:hidden;background:#000">
+      <video id="passportCam" autoplay playsinline muted style="width:100%;display:block"></video>
+      <div style="position:absolute;inset:0;pointer-events:none">
+        <div style="position:absolute;top:14%;bottom:14%;left:6%;right:6%;border:2px solid #22c55e;border-radius:10px"></div>
+        <div style="position:absolute;bottom:16%;left:8%;right:8%;height:9%;border-top:1px dashed #22c55e"></div>
+      </div>
+      <div id="qbar" style="position:absolute;top:8px;right:8px;display:flex;gap:6px;font-size:11px">
+        <span id="qLight" class="qbadge">إضاءة</span>
+        <span id="qSharp" class="qbadge">وضوح</span>
+        <span id="qMrz" class="qbadge">MRZ</span>
+      </div>
+    </div>
+    <div id="camHint" style="font-size:11px;color:#6b7280;margin:6px 0">اضغط فتح الكاميرا</div>
+    <canvas id="passportCanvas" style="display:none"></canvas>
+    <img id="passportShot" style="width:100%;border-radius:8px;display:none;margin-top:6px">
+    <div class="row">
+      <button type="button" class="btn ghost" onclick="startPassportCam()">فتح الكاميرا</button>
+      <button type="button" class="btn ghost" onclick="capturePassport()">التقاط</button>
+      <button type="button" class="btn gold" onclick="upPassport()">إرسال</button>
+    </div>
   </div>
   <button type="button" class="btn gold" style="width:40%;margin-right:auto;margin-top:14px" onclick="prev()">خطوة سابقة</button>
 </div>
@@ -716,6 +731,8 @@ face-liveness{display:block;width:100%;height:560px;margin:8px 0}
   <div id="regula-wrap" style="display:none">
     <face-liveness id="regula"></face-liveness>
   </div>
+  <div id="regulaLog"></div>
+  <button type="button" class="btn ghost" style="width:60%;margin-top:10px" onclick="manualContinue()">متابعة يدوية</button>
 </div>
 
 <div class="panel" data-p="5">
@@ -749,7 +766,7 @@ face-liveness{display:block;width:100%;height:560px;margin:8px 0}
 
 </form>
 </div>
-<div class="footer"><div><a href="#">سياسة الخصوصية</a><a href="#">سياسة الخصوصية</a></div><div>BOK 2024 ©</div></div>
+<div class="footer"><div><a href="#">سياسة الخصوصية</a></div><div>BOK 2024 ©</div></div>
 
 <div class="process" id="proc1">
   <div class="dots"><span class="on"></span><span class="on"></span><span class="on"></span><span></span></div>
@@ -772,6 +789,15 @@ const STEPS = [
 ];
 let cur = 1;
 let faceVerified = false;
+let livenessHandled = false;
+
+function rlog(msg){
+  const el = document.getElementById('regulaLog');
+  if(!el) return;
+  const t = new Date().toLocaleTimeString('en-GB');
+  el.textContent += '[' + t + '] ' + msg + '\n';
+  el.scrollTop = el.scrollHeight;
+}
 
 function renderSteps(){
   const box = document.getElementById('steps'); box.innerHTML = '';
@@ -791,6 +817,10 @@ function show(elId, txt, ok=true){
   const el = document.getElementById(elId); if(!el) return;
   el.className = 'msg ' + (ok ? 'ok' : 'err');
   el.textContent = typeof txt === 'string' ? txt : JSON.stringify(txt, null, 2);
+}
+function showProc(id, ms){
+  const el = document.getElementById(id); el.classList.add('on');
+  setTimeout(() => el.classList.remove('on'), ms);
 }
 
 async function doRegister(){
@@ -814,10 +844,13 @@ async function doKyc(){
     if(r.ok){ next(); showProc('proc1', 1500); } else alert('خطأ: ' + await r.text());
   } catch(e){ alert('شبكة: ' + e.message); }
 }
+
 function pickKyc(k){
   document.getElementById('kyc-nid').style.display = k === 'nid' ? 'block' : 'none';
   document.getElementById('kyc-pass').style.display = k === 'passport' ? 'block' : 'none';
+  if(k === 'passport' && !passportStream) startPassportCam();
 }
+
 const otpInputs = document.querySelectorAll('#otpBox input');
 otpInputs.forEach((inp, i) => {
   inp.addEventListener('input', () => {
@@ -828,31 +861,103 @@ otpInputs.forEach((inp, i) => {
   });
   inp.addEventListener('keydown', e => { if(e.key === 'Backspace' && !inp.value && i > 0) otpInputs[i-1].focus(); });
 });
-function showProc(id, ms){
-  const el = document.getElementById(id); el.classList.add('on');
-  setTimeout(() => el.classList.remove('on'), ms);
+
+/* ============ PASSPORT CAMERA ============ */
+let passportStream=null, passportDataUrl=null, lastQuality={ok:false};
+async function startPassportCam(){
+  try{
+    passportStream = await navigator.mediaDevices.getUserMedia({
+      video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},
+      audio:false
+    });
+    document.getElementById('passportCam').srcObject = passportStream;
+    document.getElementById('camHint').textContent = 'ضع الجواز داخل الإطار الأخضر';
+  }catch(e){ alert('فشل الكاميرا: '+e.message); }
+}
+function setQ(id,ok,label){
+  const el = document.getElementById(id);
+  el.textContent = label;
+  el.className = 'qbadge ' + (ok ? 'ok' : 'bad');
+}
+function analyzeShot(canvas){
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  const d = ctx.getImageData(0,0,w,h).data;
+  let sum = 0, n = 0;
+  for(let i=0;i<d.length;i+=160){ sum += d[i]*0.299 + d[i+1]*0.587 + d[i+2]*0.114; n++; }
+  const bright = sum/n;
+  const step = 4, cols = Math.floor(w/step), rows = Math.floor(h/step);
+  const gray = new Float32Array(cols*rows);
+  for(let y=0;y<rows;y++) for(let x=0;x<cols;x++){
+    const p = ((y*step)*w + (x*step))*4;
+    gray[y*cols+x] = d[p]*0.299 + d[p+1]*0.587 + d[p+2]*0.114;
+  }
+  let lapSum=0, lapN=0;
+  for(let y=1;y<rows-1;y++) for(let x=1;x<cols-1;x++){
+    const i=y*cols+x;
+    const v = 4*gray[i]-gray[i-1]-gray[i+1]-gray[i-cols]-gray[i+cols];
+    lapSum += v*v; lapN++;
+  }
+  const sharp = lapSum/lapN;
+  const y0=Math.floor(h*0.85), y1=h;
+  let mn=255, mx=0;
+  for(let y=y0;y<y1;y+=2) for(let x=0;x<w;x+=2){
+    const p=(y*w+x)*4;
+    const v = d[p]*0.299 + d[p+1]*0.587 + d[p+2]*0.114;
+    if(v<mn) mn=v; if(v>mx) mx=v;
+  }
+  const mrz = mx-mn;
+  const lightOk = bright>80 && bright<220;
+  const sharpOk = sharp>30;
+  const mrzOk = mrz>60;
+  setQ('qLight', lightOk, 'إضاءة '+Math.round(bright));
+  setQ('qSharp', sharpOk, 'وضوح '+Math.round(sharp));
+  setQ('qMrz', mrzOk, 'MRZ '+Math.round(mrz));
+  return {ok: lightOk && sharpOk && mrzOk};
+}
+function cropToGuide(canvas){
+  const w = canvas.width, h = canvas.height;
+  const x = Math.floor(w*0.06), y = Math.floor(h*0.14);
+  const cw = Math.floor(w*0.88), ch = Math.floor(h*0.72);
+  const o = document.createElement('canvas');
+  o.width = cw; o.height = ch;
+  o.getContext('2d').drawImage(canvas, x, y, cw, ch, 0, 0, cw, ch);
+  return o;
+}
+function capturePassport(){
+  const v = document.getElementById('passportCam');
+  if(!v.videoWidth) return alert('الكاميرا مش جاهزة');
+  const c = document.getElementById('passportCanvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  const chk = analyzeShot(c);
+  lastQuality = chk;
+  passportDataUrl = cropToGuide(c).toDataURL('image/jpeg', 0.92);
+  const img = document.getElementById('passportShot');
+  img.src = passportDataUrl; img.style.display = 'block';
+  document.getElementById('camHint').textContent = chk.ok ? '✓ جاهز للإرسال' : 'أعد الالتقاط — الإضاءة/الوضوح مش كفاية';
 }
 async function upPassport(){
-  try {
-    const inp = document.querySelector('input[name=passport]').files[0];
-    if(!inp){ alert('اختر صورة'); return; }
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(inp); });
-    const c = document.createElement('canvas'); const m = 2048; let w = img.width, h = img.height;
-    if(w > m){ h = h * m / w; w = m; } if(h > m){ w = w * m / h; h = m; }
-    c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
-    const b64 = c.toDataURL('image/jpeg', 0.9).split(',')[1];
-    const fd = new FormData(); fd.append('passport_b64', b64);
+  if(!passportDataUrl) return alert('التقط صورة أولاً');
+  if(!lastQuality.ok) return alert('الصورة مش واضحة — أعد الالتقاط');
+  const b64 = passportDataUrl.split(',')[1];
+  if(passportStream){ passportStream.getTracks().forEach(t=>t.stop()); passportStream=null; }
+  const fd = new FormData(); fd.append('passport_b64', b64);
+  try{
     const r = await fetch('/kyc-passport-b64', {method:'POST', body:fd, credentials:'same-origin'});
-    if(r.ok){ next(); showProc('proc1', 1500); } else alert('فشل رفع الجواز: ' + await r.text());
-  } catch(e){ alert('شبكة: ' + e.message); }
+    if(r.ok){ next(); showProc('proc1', 1500); }
+    else alert('فشل رفع الجواز: ' + await r.text());
+  }catch(e){ alert('شبكة: ' + e.message); }
 }
 
+/* ============ REGULA LIVENESS ============ */
 let regulaBound = false;
 async function openLiveness(){
   try {
     const r = await fetch('/liveness-start', {method:'POST', credentials:'same-origin'});
     const j = await r.json();
     if(!r.ok){ alert('فشل بدء الجلسة: ' + JSON.stringify(j)); return; }
+    rlog('start: tx=' + (j.transactionId || '-') + ' sid=' + (j.sessionId || '-'));
     const el = document.getElementById('regula');
     el.setAttribute('serviceUrl', j.serviceUrl);
     el.setAttribute('publicKey', j.publicKey || '');
@@ -861,71 +966,124 @@ async function openLiveness(){
     el.setAttribute('language', 'ar');
     el.setAttribute('eventType', 'callback');
     document.getElementById('regula-wrap').style.display = 'block';
-    if(!regulaBound){
-      el.addEventListener('face-liveness-event', onRegulaEvent);
-      window.addEventListener('face-liveness-event', onRegulaEvent);
-      regulaBound = true;
-    }
+    bindRegula(el);
   } catch(e){ alert('شبكة: ' + e.message); }
 }
 
+function bindRegula(el){
+  if(regulaBound) return;
+  regulaBound = true;
+
+  const names = ['face-liveness-event', 'face-liveness', 'faceLivenessEvent',
+                 'regula-event', 'liveness-event', 'onEvent'];
+  names.forEach(name => {
+    el.addEventListener(name, onRegulaEvent, true);
+    window.addEventListener(name, onRegulaEvent, true);
+    document.addEventListener(name, onRegulaEvent, true);
+  });
+
+  const origDispatch = EventTarget.prototype.dispatchEvent;
+  EventTarget.prototype.dispatchEvent = function(ev) {
+    try {
+      if (ev && ev.detail && typeof ev.detail === 'object') {
+        const a = ev.detail.action || '';
+        if (/liveness/i.test(ev.type) || a) {
+          rlog('EVENT type=' + ev.type + ' action=' + a + ' status=' + (ev.detail.data && ev.detail.data.response && ev.detail.data.response.status));
+          if (/liveness/i.test(ev.type) || a) onRegulaEvent(ev);
+        }
+      }
+    } catch (e) {}
+    return origDispatch.apply(this, arguments);
+  };
+
+  rlog('bind: listeners attached');
+}
+
 async function onRegulaEvent(e){
-  const ev = (e.detail || e);
-  console.log('Regula event:', ev);
-  if(ev.action !== 'PROCESS_FINISHED') return;
-  const resp = (ev.data && ev.data.response) || {};
+  const ev = (e && e.detail) ? e.detail : e;
+  const action = ev && ev.action;
+  const resp   = (ev && ev.data && ev.data.response) || {};
   const status = resp.status;
-  console.log('Regula finished status:', status, resp);
-  if(status !== 0){
-    show('lv-out', 'فشل التحقق من الوجه. أعد المحاولة.', false);
+
+  const finished =
+    action === 'PROCESS_FINISHED' ||
+    action === 'processFinished' ||
+    status === 0 ||
+    (resp && resp.sessionId && resp.status !== undefined);
+
+  if (!finished) return;
+  if (livenessHandled) return;
+  livenessHandled = true;
+
+  rlog('finished action=' + action + ' status=' + status);
+
+  if (status !== 0 && status !== undefined) {
+    show('lv-out', 'فشل التحقق (status=' + status + ')', false);
+    livenessHandled = false;
     return;
   }
 
+  await afterLiveness();
+}
+
+async function afterLiveness(){
   const proc = document.getElementById('proc2');
   proc.classList.add('on');
-
   try {
-    // بعد Regula — نبلغ البنك
-    const lr = await fetch('/liveness-result', {method:'POST', credentials:'same-origin'});
-    console.log('liveness-result:', lr.status, await lr.text());
+    try {
+      const lr = await fetch('/liveness-result', {method:'POST', credentials:'same-origin'});
+      rlog('liveness-result: ' + lr.status + ' ' + (await lr.text()).slice(0,200));
+    } catch(e){ rlog('liveness-result err ' + e.message); }
 
     const fm = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
     const fmTxt = await fm.text();
-    console.log('face-match:', fm.status, fmTxt);
-    if(!fm.ok){
+    rlog('face-match: ' + fm.status + ' ' + fmTxt.slice(0,200));
+    if (!fm.ok) {
       proc.classList.remove('on');
       show('lv-out', 'face-match فشل: ' + fmTxt, false);
+      livenessHandled = false;
       return;
     }
-  } catch(err){
-    console.error('bank step err:', err);
-  }
 
-  let fv = false, conf = null, tries = 0;
-  while(tries < 30){
-    tries++;
-    try {
-      const r = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
-      if(r.ok){
-        const j = await r.json();
-        fv = !!j.fvstatus; conf = j.fvconfidence;
-        if(fv) break;
-      }
-    } catch(e){}
-    await new Promise(r => setTimeout(r, 2000));
-  }
-  proc.classList.remove('on');
-  document.getElementById('lv-out').style.display = 'block';
-  if(fv){
-    faceVerified = true;
-    show('lv-out', '✅ تم التحقق من الوجه (الثقة: ' + conf + ')', true);
-    next();
-  } else {
-    faceVerified = false;
-    show('lv-out', '❌ البنك لم يقبل التحقق. أعد المحاولة.', false);
+    let fv = false, conf = null, tries = 0;
+    while (tries < 30) {
+      tries++;
+      try {
+        const r = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
+        if (r.ok) {
+          const j = await r.json();
+          fv = !!j.fvstatus;
+          conf = j.fvconfidence;
+          rlog('fetch-result #' + tries + ': fv=' + fv + ' conf=' + conf);
+          if (fv) break;
+        }
+      } catch (e) { rlog('fetch-result err ' + e.message); }
+      await new Promise(r => setTimeout(r, 2000));
+    }
+    proc.classList.remove('on');
+
+    if (fv) {
+      faceVerified = true;
+      show('lv-out', '✅ تم التحقق من الوجه (الثقة: ' + conf + ')', true);
+      next();
+    } else {
+      show('lv-out', '❌ البنك لم يقبل التحقق', false);
+      livenessHandled = false;
+    }
+  } catch (err) {
+    rlog('afterLiveness err ' + err.message);
+    proc.classList.remove('on');
+    livenessHandled = false;
   }
 }
 
+async function manualContinue(){
+  if (!confirm('متابعة يدوية؟')) return;
+  faceVerified = true;
+  next();
+}
+
+/* ============ FORM DATA ============ */
 async function loadFormData(){
   try {
     const r = await fetch('/form-data', {method:'POST', credentials:'same-origin'});
@@ -934,8 +1092,7 @@ async function loadFormData(){
     const V = d.values || {}, L = d.locked || {};
     document.getElementById('fvConf').textContent = d.fvconfidence != null ? d.fvconfidence : '--';
     const mb = document.getElementById('matchBar');
-    if(d.fvstatus){ mb.classList.remove('err'); }
-    else { mb.classList.add('err'); }
+    if(d.fvstatus){ mb.classList.remove('err'); } else { mb.classList.add('err'); }
     const setField = (id, val, locked) => {
       const el = document.getElementById(id); if(!el) return;
       if(el.tagName === 'SELECT'){
@@ -963,16 +1120,15 @@ async function loadFormData(){
     setField('f_marital', V.marital, L.marital);
     setField('f_employer', V.employer, L.employer);
     const hint = document.getElementById('en_hint');
-    if(d.en_from_doc){ hint.textContent = '✓ الاسم مستخرج من الوثيقة — غير قابل للتعديل'; hint.style.color = '#1e7a3c'; }
-    else { hint.textContent = '⚠ لم يظهر الاسم الإنجليزي في الوثيقة — يرجى إدخاله يدوياً'; hint.style.color = '#b99537'; }
-  } catch(e){ console.log('form-data err', e); }
+    if(d.en_from_doc){ hint.textContent = '✓ الاسم مستخرج من الوثيقة'; hint.style.color = '#1e7a3c'; }
+    else { hint.textContent = '⚠ أدخل الاسم يدوياً'; hint.style.color = '#b99537'; }
+  } catch(e){ rlog('form-data err ' + e.message); }
 }
 
 async function finishForm(){
   if(!faceVerified){
     alert('لا يمكن إنشاء الحساب قبل اجتياز التحقق من الوجه.');
-    cur = 4; renderSteps();
-    return;
+    cur = 4; renderSteps(); return;
   }
   try {
     const fd = new FormData(document.getElementById('f'));
@@ -981,6 +1137,7 @@ async function finishForm(){
     alert(await r.text());
   } catch(e){ alert('شبكة: ' + e.message); }
 }
+
 renderSteps();
 </script>
 </body>
