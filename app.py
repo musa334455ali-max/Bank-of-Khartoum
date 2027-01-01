@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding with Regula FaceLiveness web component
+# app.py — Bank of Khartoum onboarding with Regula FaceLiveness (passive only)
 # lang: Python, file: app.py, target: Python 3.10+
 # build: pip install -r requirements.txt && gunicorn app:app
 from __future__ import annotations
@@ -9,6 +9,9 @@ import hashlib
 import io
 import json
 import os
+import pathlib
+import pickle
+import threading
 import time
 
 import requests
@@ -31,13 +34,12 @@ app.config["JSON_AS_ASCII"] = False
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE", "1") == "1"
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["PERMANENT_SESSION_LIFETIME"] = 3600 * 4
 
 BASE = "https://onlineaccount.bok-sd.com"
 UA_BASE = "https://onlineaccount.bok-sd.com:18443/"
 LV_BASE = "https://onlineaccount.bok-sd.com:20443"
 REGULA_BASE = "https://faceapi.regulaforensics.com"
-REGULA_CDN_1 = "https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js"
-REGULA_CDN_2 = "https://cdn.jsdelivr.net/npm/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js"
 
 _STATIC_HEADER = (
     '{"buffer":"BAhINMphybWPjFhUdgfrsZJ1GwHis/wa4ZRmfJDq+63orENErsr'
@@ -45,13 +47,88 @@ _STATIC_HEADER = (
     '"keyType":"publicKey"}'
 )
 
-_SESSIONS = {}
-_CLIENT_KEYS = {}
-_VIDEO_RAW = {}
+# ── persistence on disk (survives Render worker restart) ──
+DATA_DIR = pathlib.Path(os.environ.get("BOK_DATA_DIR", "/tmp"))
+SESS_FILE = DATA_DIR / "bok_sessions.pkl"
+_LOCK = threading.Lock()
+
+_SESSIONS: dict = {}
+_CLIENT_KEYS: dict = {}
+_VIDEO_RAW: dict = {}
+_COOKIES: dict = {}
 
 
 def log(*a):
     print("[*]", *a, flush=True)
+
+
+def _save_state():
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with _LOCK:
+            data = {
+                "keys": {k: {"priv": v["priv"].to_string().hex() if v["priv"] else None,
+                             "header": v["header"]} for k, v in _CLIENT_KEYS.items()},
+                "video": {k: base64.b64encode(v).decode("ascii") for k, v in _VIDEO_RAW.items()},
+                "cookies": _COOKIES,
+            }
+        tmp = SESS_FILE.with_suffix(".tmp")
+        with tmp.open("wb") as f:
+            pickle.dump(data, f)
+        tmp.replace(SESS_FILE)
+    except Exception as e:
+        log("save_state failed:", e)
+
+
+def _load_state():
+    global _COOKIES
+    try:
+        if not SESS_FILE.exists():
+            return
+        with SESS_FILE.open("rb") as f:
+            data = pickle.load(f)
+        _COOKIES = data.get("cookies", {}) or {}
+        for uid, ck in _COOKIES.items():
+            s = requests.Session()
+            s.verify = False
+            s.headers.update({
+                "User-Agent": ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+                               "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"),
+                "Accept": "application/json, text/plain, */*",
+                "Content-Type": "application/json",
+                "Origin": BASE, "Referer": BASE + "/",
+            })
+            for k, v in ck.items():
+                s.cookies.set(k, v)
+            _SESSIONS[uid] = s
+        for k, v in (data.get("keys") or {}).items():
+            priv = None
+            if v.get("priv") and _HAS_ECDSA:
+                try:
+                    from ecdsa import SigningKey
+                    priv = SigningKey.from_string(bytes.fromhex(v["priv"]), curve=NIST256p)
+                except Exception:
+                    pass
+            _CLIENT_KEYS[k] = {"priv": priv, "header": v.get("header", _STATIC_HEADER)}
+        for k, v in (data.get("video") or {}).items():
+            try:
+                _VIDEO_RAW[k] = base64.b64decode(v)
+            except Exception:
+                pass
+        log(f"loaded state: sessions={len(_SESSIONS)} keys={len(_CLIENT_KEYS)}")
+    except Exception as e:
+        log("load_state failed:", e)
+
+
+def _save_cookies(uid, s):
+    try:
+        _COOKIES[uid] = requests.utils.dict_from_cookiejar(s.cookies)
+        _save_state()
+    except Exception as e:
+        log("save_cookies:", e)
+
+
+_load_state()
 
 
 def normalize_mobile(m):
@@ -64,6 +141,8 @@ def normalize_mobile(m):
 
 
 def get_session(uid=None):
+    if not uid:
+        uid = session.get("user_id")
     if uid and uid in _SESSIONS:
         return _SESSIONS[uid]
     s = requests.Session()
@@ -83,6 +162,9 @@ def get_session(uid=None):
     })
     if uid:
         _SESSIONS[uid] = s
+        if uid in _COOKIES:
+            for k, v in _COOKIES[uid].items():
+                s.cookies.set(k, v)
     return s
 
 
@@ -110,6 +192,7 @@ def get_client_key(uid):
         sk = None
         header = _STATIC_HEADER
     _CLIENT_KEYS[uid] = {"priv": sk, "header": header}
+    _save_state()
     return sk, header
 
 
@@ -131,7 +214,12 @@ def compress_image_b64(b64, max_side=1280, q=85):
             img = img.resize((int(w * r), int(h * r)), Image.LANCZOS)
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=q, optimize=True)
-        return base64.b64encode(buf.getvalue()).decode("ascii")
+        out = base64.b64encode(buf.getvalue()).decode("ascii")
+        if len(out) > 3 * 1024 * 1024:
+            buf = io.BytesIO()
+            img.save(buf, format="JPEG", quality=65, optimize=True)
+            out = base64.b64encode(buf.getvalue()).decode("ascii")
+        return out
     except Exception:
         return b64
 
@@ -251,7 +339,6 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>مرحبا بك في خدمة فتح الحسابات الالكترونية من بنك الخرطوم</title>
 <script>
-/* Regula web component loader with CDN fallback */
 (function loadRegula(){
   const urls = [
     'https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js',
@@ -262,8 +349,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   function tryNext(){
     if (i >= urls.length) { window.__REGULA_FAILED__ = true; return; }
     const s = document.createElement('script');
-    s.src = urls[i++];
-    s.async = true;
+    s.src = urls[i++]; s.async = true;
     s.onload = () => { window.__REGULA_LOADED__ = true; console.log('Regula CDN ok:', s.src); };
     s.onerror = () => { console.warn('Regula CDN failed:', s.src); tryNext(); };
     document.head.appendChild(s);
@@ -578,11 +664,11 @@ function fileToB64(file, maxSide = 1280, q = 0.85){
   });
 }
 
-/* ══════════ 4 — Regula FaceLiveness ══════════ */
+/* ══════════ 4 — Regula FaceLiveness (PASSIVE / still-only) ══════════ */
 function renderStep4(){
   $('panel').innerHTML = `
     <h2>فيديو مباشر</h2>
-    <p class="sub">التحقق من الوجه عبر فيديو سيلفي مباشر.</p>
+    <p class="sub">التحقق من الوجه — ابقَ ثابتاً أمام الكاميرا.</p>
     <div id="regulaWrap"></div>
     <div class="msg" id="m4"></div>
     <div class="btns">
@@ -618,10 +704,9 @@ async function mountRegula(){
   wrap.innerHTML = `
     <div class="regula-box" id="regulaBox"></div>
     <div class="btns" style="margin-top:10px">
-      <button class="btn bg" id="btnRegulaStart" style="width:100%">ابدأ الكاميرا</button>
+      <button class="btn bg" id="btnRegulaStart" style="width:100%">ابدأ التحقق — ابقَ ثابتاً</button>
     </div>`;
 
-  // wait for the custom element to be defined
   const waitReady = async () => {
     for (let i = 0; i < 80; i++) {
       if (window.__REGULA_FAILED__) return false;
@@ -635,12 +720,40 @@ async function mountRegula(){
     return;
   }
 
-  // config object → element.value
+  // ── PASSIVE MODE — no gestures ──
   const cfg = {
     serviceUrl: serviceUrl,
     transactionId: S.livenessTx,
     tag: S.livenessTag,
-    locale: 'ar'
+    locale: 'ar',
+
+    // passive only
+    livenessType: 'passive',
+    scenario: 'Still',
+    noChallenges: true,
+    challenge: [],
+    challenges: [],
+    activeLiveness: false,
+    passiveLiveness: true,
+    enableChallenges: false,
+
+    // UI
+    showIntro: false,
+    showTips: false,
+    showTutorial: false,
+    showHints: false,
+    skipIntro: true,
+    autoStart: true,
+
+    // limits
+    retryCount: 2,
+    timeout: 15000,
+    attempts: 1,
+
+    // frame
+    frameShape: 'oval',
+    frameColor: '#cde5c4',
+    background: '#ffffff'
   };
   if (S.livenessSid) cfg.sessionId = S.livenessSid;
 
@@ -651,14 +764,12 @@ async function mountRegula(){
   el.style.display = 'block';
   el.value = cfg;
 
-  // wire finish events (all known names across versions)
   ['workflow-did-finished', 'onFinish', 'finish', 'liveness-finished'].forEach(ev =>
     el.addEventListener(ev, handleRegulaFinish)
   );
 
   $('regulaBox').appendChild(el);
 
-  // init/open attempt
   setTimeout(() => {
     try {
       if (typeof el.init === 'function') el.init();
@@ -666,14 +777,10 @@ async function mountRegula(){
     } catch (e) { console.warn('regula init:', e); }
   }, 200);
 
-  // manual start button (must be inside user gesture for camera permission)
   $('btnRegulaStart').addEventListener('click', async () => {
     try {
-      if (typeof el.open === 'function') {
-        await el.open();
-      } else {
-        el.setAttribute('opened', 'true');
-      }
+      if (typeof el.open === 'function') await el.open();
+      else el.setAttribute('opened', 'true');
       $('btnRegulaStart').style.display = 'none';
     } catch (e) {
       $('m4').className = 'msg err';
@@ -687,9 +794,6 @@ async function handleRegulaFinish(e){
   const detail = e?.detail || e?.target?.response || e?.target?.result || e?.target?.value || {};
   const status = detail?.status ?? detail?.code ?? 0;
   const okStatus = status === 1 || detail?.status === 'OK' || detail?.success === true;
-  const blob = detail?.video || detail?.blob || detail?.videoBlob
-            || detail?.response?.video || detail?.response?.blob
-            || detail?.data?.video || null;
 
   if (!okStatus) {
     $('m4').className = 'msg warn';
@@ -698,40 +802,38 @@ async function handleRegulaFinish(e){
     if (btn) btn.style.display = 'inline-flex';
     return;
   }
-  if (!blob) {
-    $('m4').className = 'msg err';
-    $('m4').textContent = 'لم يتم استلام الفيديو من Regula.';
-    return;
-  }
 
-  show('جارٍ رفع الفيديو...');
+  const blob = detail?.video || detail?.blob || detail?.videoBlob
+            || detail?.response?.video || detail?.response?.blob
+            || detail?.data?.video || null;
+
+  show('جارٍ تحليل Liveness...');
   try {
-    const r = await fetch('/liveness-video', {
-      method:'POST', body:blob,
-      headers:{'Content-Type':'application/octet-stream'},
-      credentials:'same-origin'
-    });
-    const t = await r.text(); let j=null; try { j = JSON.parse(t); } catch {}
-    if (!r.ok) {
-      $('m4').className='msg err';
-      $('m4').textContent = j?.error || t.slice(0,200);
-      return;
+    if (blob) {
+      show('جارٍ رفع الفيديو...');
+      await fetch('/liveness-video', {
+        method:'POST', body:blob,
+        headers:{'Content-Type':'application/octet-stream'},
+        credentials:'same-origin'
+      });
     }
 
     show('جارٍ تحليل Liveness...');
     await fetch('/liveness-result', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ detail }),
+      body: JSON.stringify({ detail, transactionId: S.livenessTx }),
       credentials:'same-origin'
     });
 
     show('جارٍ Face Match...');
-    await fetch('/face-match', {method:'POST', credentials:'same-origin'});
+    const fm = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
+    console.log('face-match resp:', await fm.text());
 
     show('جارٍ جلب النتيجة...');
     const fr = await fetch('/fetch-result', {method:'POST', credentials:'same-origin'});
     const fj = await fr.json().catch(()=>({}));
+    console.log('fetch-result:', fj);
     S.fvstatus = !!fj.fvstatus;
     S.fvconfidence = fj.fvconfidence ?? null;
     S.liveness_ok = !!fj.liveness_ok;
@@ -745,6 +847,11 @@ async function handleRegulaFinish(e){
       return;
     }
     S.step = 5; render();
+  } catch (err) {
+    $('m4').className = 'msg err';
+    $('m4').textContent = 'فشل التحقق: ' + err.message;
+    const btn = $('btnRegulaStart');
+    if (btn) btn.style.display = 'inline-flex';
   } finally { hide(); }
 }
 
@@ -936,7 +1043,8 @@ def ping():
 
 @app.route("/healthz")
 def healthz():
-    return jsonify({"ok": True, "ts": int(time.time()), "ecdsa": _HAS_ECDSA})
+    return jsonify({"ok": True, "ts": int(time.time()), "ecdsa": _HAS_ECDSA,
+                    "sessions": len(_SESSIONS)})
 
 
 @app.route("/register", methods=["POST"])
@@ -958,9 +1066,11 @@ def register():
     if j.get("ResultMessage", {}).get("status") != "00":
         return "فشل التسجيل: " + json.dumps(j.get("ResultMessage", {}), ensure_ascii=False), 400
     uid = j["ResultMessage"]["UserId"]
+    session.permanent = True
     session.update(user_id=uid, mobile=mobile, email=email)
     _SESSIONS[uid] = s
     get_client_key(uid)
+    _save_cookies(uid, s)
     return jsonify({"ok": True, "UserId": uid})
 
 
@@ -977,6 +1087,7 @@ def otp():
         "SMSToAddress": session.get("mobile", ""),
         "UserID": uid, "language": "Arabic",
     }, timeout=30)
+    _save_cookies(uid, s)
     return jresp(r)
 
 
@@ -1006,6 +1117,7 @@ def kyc():
     if new_uid and new_uid != uid:
         session["user_id"] = new_uid
         _SESSIONS[new_uid] = s
+    _save_cookies(uid, s)
     return jresp(r)
 
 
@@ -1071,6 +1183,7 @@ def kyc_passport_b64():
     if not process_ok:
         return json.dumps({"stage":"process","upload":upload_resp,"error":"فشل OCR","attempts":pattempts}, ensure_ascii=False, indent=2), 400
 
+    _save_cookies(uid, s)
     return json.dumps({"upload": upload_resp, "ocr": process_resp}, ensure_ascii=False, indent=2), 200
 
 
@@ -1090,6 +1203,10 @@ def liveness_start():
     ]
     body = {
         "type": 1, "tag": "", "tenant": None, "env": None,
+        # passive mode — no challenges
+        "livenessType": "passive",
+        "challenge": [],
+        "noChallenges": True,
         "metadata": {
             "platform": "Web", "osVersion": "12.0.0", "sdkVersion": "8.5",
             "hostAppId": BASE, "userID": uid,
@@ -1118,13 +1235,10 @@ def liveness_start():
     if sid: session["liveness_sid"] = sid
     if pk: session["liveness_pubkey"] = pk
     if pin: session["liveness_pin"] = pin
+    _save_cookies(uid, s)
     return jsonify({
-        "transactionId": tx,
-        "publicKey": pk,
-        "sessionId": sid,
-        "tag": "liveness_default",
-        "serviceUrl": LV_BASE,
-        "raw": j,
+        "transactionId": tx, "publicKey": pk, "sessionId": sid,
+        "tag": "liveness_default", "serviceUrl": LV_BASE, "raw": j,
     }), (200 if r.ok else 400)
 
 
@@ -1140,10 +1254,12 @@ def liveness_video():
     if not raw or len(raw) < 100:
         return "لا يوجد فيديو", 400
     _VIDEO_RAW[uid] = raw
+    _save_state()
     s = get_session(uid)
     r = s.post(LV_BASE + "/api/v2/liveness/video",
                params={"transactionId": tx, "tag": "liveness_default"},
                data=raw, headers={"Content-Type": None}, timeout=180)
+    _save_cookies(uid, s)
     return json.dumps({"status": r.status_code, "ok": r.ok}, ensure_ascii=False), (200 if r.ok else 400)
 
 
@@ -1167,6 +1283,8 @@ def liveness_result():
     if isinstance(j, dict):
         if j.get("sessionId"): session["liveness_sid"] = j["sessionId"]
         if j.get("tag"): session["liveness_tag"] = j["tag"]
+    _save_cookies(uid, s)
+    log(f"liveness-result status={r.status_code}")
     return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
 
 
@@ -1185,6 +1303,7 @@ def face_match():
         "UserID": uid, "scrutinydoctype": doctype,
         "language": "Arabic", "transactionId": tx,
     }, timeout=60)
+    _save_cookies(uid, s)
     return jresp(r)
 
 
@@ -1201,6 +1320,7 @@ def fetch_result():
     session["liveness_ok"] = res.get("SUDANPASSPORT - livenessStatus") == "True"
     session["fvstatus"] = bool(res.get("SUDANPASSPORT - fvstatus"))
     session["fvconfidence"] = res.get("SUDANPASSPORT - fvconfidence")
+    _save_cookies(uid, s)
     return jsonify({
         "fvstatus": session["fvstatus"],
         "fvconfidence": session["fvconfidence"],
@@ -1330,6 +1450,7 @@ def create_account():
                data=json.dumps(payload, ensure_ascii=False),
                headers={"Content-Type": "application/json"},
                timeout=300)
+    _save_cookies(uid, s)
     return jresp(r, ok_status=False)
 
 
