@@ -1,7 +1,6 @@
-flask
-requests
-pillow
-urllib3
-ecdsa
-gunicorn
-imageio-ffmpeg
+flask>=3.0
+requests>=2.31
+urllib3>=2.0
+Pillow>=10.0
+ecdsa>=0.18
+gunicorn>=21.2
