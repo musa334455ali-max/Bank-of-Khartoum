@@ -6,9 +6,9 @@ Flow:
   1. phone + email -> captcha JWT -> new-user-details -> UserId
   2. OTP -> ValidateOTP
   3. passport -> upload-multiple -> process_files_reg -> fetch-result
-  4. liveness on :20443 (start -> video -> liveness) with X-CLIENT-KEY + sig
-     then face_match_reg on :18443 (scrutinydoctype = "جواز سفر")
-     then fetch-result on :18443
+  4. liveness on :20443 (start -> video -> liveness, code 203 = success)
+     -> face_match_reg on :18443 (transactionId from start)
+     -> fetch-result on :18443
   5. bank form
 
 Run:
@@ -412,7 +412,7 @@ const state = {
   otp: "", docBase64: null,
   docType: "SudanPassport",
   docTypeArabic: "جواز سفر",
-  videoBase64: null, transactionId: null, sig: null,
+  videoBase64: null, transactionId: null, sig: null, sessionId: null,
 };
 
 const fatca = [
@@ -734,7 +734,6 @@ async function runLiveness(b64video) {
   });
   showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
 
-  // Extract sig from video response
   const vd = vidRes.data || {};
   const sig = vd.sig || vd.signature || vd.data?.sig || vd.data?.signature
            || vd.result?.sig || vd.ResultMessage?.sig || "";
@@ -804,18 +803,26 @@ captureBtn.addEventListener("click", async () => {
 
         const lvData = fin.data || {};
         const lvStatus = lvData.status ?? lvData.Status ?? lvData.result?.status ?? "";
-        const lvOk = ["00", "0", "success", "true", "completed"].includes(String(lvStatus).toLowerCase())
-                  || lvData.success === true
-                  || lvData.liveness === "passed"
-                  || lvData.result === "passed";
+        const lvCode = lvData.code ?? lvData.Code ?? "";
+        const lvSessionId = lvData.sessionId ?? lvData.session_id ?? "";
+        const lvOk =
+          ["00", "0", "success", "true", "completed"].includes(String(lvStatus).toLowerCase())
+          || lvData.success === true
+          || lvData.liveness === "passed"
+          || lvData.result === "passed"
+          || String(lvCode) === "203"
+          || !!lvSessionId;
 
         if (!lvOk) {
           setTimeout(() => {
-            showMsg("msg4", `فحص الحيوية لم يكتمل (status=${lvStatus}) — raw أعلاه`, false);
+            showMsg("msg4", `فحص الحيوية لم يكتمل (status=${lvStatus}, code=${lvCode}) — raw أعلاه`, false);
           }, 6000);
           return;
         }
 
+        if (lvSessionId) state.sessionId = lvSessionId;
+
+        showMsg("msg4", `liveness OK (code=${lvCode}, sessionId=${lvSessionId}) — الانتقال إلى face_match_reg`, true);
         const fmReg = await sendFaceMatchReg(tid);
         const rawFmReg = JSON.stringify(fmReg.data, null, 2);
         showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg.slice(0, 900)}`, true, true);
@@ -826,7 +833,11 @@ captureBtn.addEventListener("click", async () => {
         const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence ?? "";
         const fmessage = frm.message ?? frm.Message ?? fd.message ?? "";
 
-        const faceOk = ["00", "0", "success"].includes(String(fvstatus).toLowerCase());
+        const faceOk =
+          ["00", "0", "success"].includes(String(fvstatus).toLowerCase())
+          || fd.status === "success"
+          || frm.success === true;
+
         if (!faceOk) {
           setTimeout(() => {
             showMsg("msg4", `فشل face_match_reg (status=${fvstatus}, confidence=${fvconfidence}): ${fmessage}`, false);
