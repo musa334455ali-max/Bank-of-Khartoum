@@ -2,18 +2,10 @@
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
 
-Flow:
-  1. phone + email -> captcha JWT -> new-user-details -> UserId
-  2. OTP -> ValidateOTP
-  3. passport -> upload-multiple -> process_files_reg -> fetch-result
-  4. liveness on :20443 (/api/v2/liveness/start + /video + /liveness)
-     then face_match_reg on :18443 (scrutinydoctype = "جواز سفر")
-     then fetch-result on :18443
-  5. bank form
-
-Run:
-    pip install flask requests
-    python app.py
+Liveness routing:
+  - /api/v2/liveness*  -> https://onlineaccount.bok-sd.com:20443/api/v2/liveness*
+  - /api/liveness-check/ -> https://onlineaccount.bok-sd.com:20443/liveness-check/
+  - everything else    -> https://onlineaccount.bok-sd.com:18443/<path>
 """
 
 from flask import Flask, Response, request
@@ -46,6 +38,11 @@ UPSTREAM_HEADERS = {
     "Sec-GPC": "1",
 }
 
+DEFAULT_CLIENT_KEY = (
+    '{"buffer":"BGVG2vVWN51ZPV0tcGBkij/LVSioUwBQ4bAuCWg747C5FN1dvWMQSBK6OfSPEgy86SOOnLkm7TDICinjYtA7ff0=",'
+    '"curveType":"prime256v1","keyType":"publicKey"}'
+)
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
 app.url_map.strict_slashes = False
@@ -58,19 +55,22 @@ def proxy_all_api():
     if not request.path.startswith("/api/"):
         return None
 
-    upstream_path = request.path[len("/api"):]
-    if not upstream_path.startswith("/"):
-        upstream_path = "/" + upstream_path
+    # keep /api prefix for v2 liveness paths (they literally start with /api/)
+    raw_path = request.path
+    if raw_path.startswith("/api/v2/liveness"):
+        upstream_path = raw_path
+    else:
+        upstream_path = raw_path[len("/api"):]
+        if not upstream_path.startswith("/"):
+            upstream_path = "/" + upstream_path
 
     if upstream_path.rstrip("/") == "/submit-form":
         data = request.get_json(silent=True) or {}
         return {"ResultMessage": {"status": "00", "message": "Form received", "received": data}}
 
-    # /api/v2/liveness* and /api/liveness* -> :20443
     is_liveness = (
-        upstream_path.startswith("/v2/liveness")
+        upstream_path.startswith("/api/v2/liveness")
         or upstream_path.rstrip("/") == "/liveness-check"
-        or upstream_path.startswith("/liveness?")
     )
     base = UPSTREAM_LIVENESS if is_liveness else UPSTREAM
     url = base + upstream_path
@@ -79,10 +79,12 @@ def proxy_all_api():
     body = request.get_data() if method == "POST" else None
 
     headers = dict(UPSTREAM_HEADERS)
-    # pass X-CLIENT-KEY through if the browser sent it
-    ck = request.headers.get("X-CLIENT-KEY")
-    if ck:
-        headers["X-CLIENT-KEY"] = ck
+    headers["X-CLIENT-KEY"] = request.headers.get("X-CLIENT-KEY") or DEFAULT_CLIENT_KEY
+
+    # binary video upload — don't force json content-type
+    if upstream_path == "/api/v2/liveness/video":
+        headers["Content-Type"] = "application/octet-stream"
+        headers.pop("Accept", None)
 
     if method == "POST":
         try:
@@ -90,7 +92,7 @@ def proxy_all_api():
                 url,
                 headers={
                     "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "content-type" + (", x-client-key" if ck else ""),
+                    "Access-Control-Request-Headers": "content-type, x-client-key",
                     "Accept": "*/*",
                     "Origin": ORIGIN,
                     "Referer": ORIGIN + "/",
@@ -677,45 +679,64 @@ function blobToBase64(blob) {
   });
 }
 
-// Liveness via :20443 /api/v2/liveness/start + /video + /liveness
 async function runLiveness(b64video) {
-  showMsg("msg4", "1/3 بدء جلسة الحيوية (v2/liveness/start)...", true, true);
-  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+  showMsg("msg4", "1/3 بدء جلسة الحيوية...", true, true);
   const startPayload = {
-    type: 1,
-    tag: "",
-    tenant: null,
-    env: null,
+    type: 1, tag: "", tenant: null, env: null,
     metadata: {
-      platform: "Web",
-      osVersion: "12.0.0",
-      sdkVersion: "8.5",
+      platform: "Web", osVersion: "12.0.0", sdkVersion: "8.5",
       hostAppId: "https://onlineaccount.bok-sd.com",
       userID: state.userId,
       deviceModel: "Android/12.0.0 Brave/159.0.0.0",
       hostAppVersion: "Brave/159.0.0.0",
       rawCH: { brands: [], mobile: true, platform: "Android", platformVersion: "12.0.0" },
-      cameraState: [],
-      serviceUrl: "https://onlineaccount.bok-sd.com:20443",
-      currentCameraInfo: {},
-      rawUA: navigator.userAgent,
-      ramTotalGB: 8
+      cameraState: [], serviceUrl: "https://onlineaccount.bok-sd.com:20443",
+      currentCameraInfo: {}, rawUA: navigator.userAgent, ramTotalGB: 8
     }
   };
-  const startRes = await apiFetch("/v2/liveness/start", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(startPayload)
-  });
-  const startData = startRes.data || {};
-  showMsg("msg4", `start (HTTP ${startRes.status}): ${JSON.stringify(startData).slice(0, 400)}`, true, true);
 
-  const tid = startData.transactionId || startData.transaction_id
-           || startData.data?.transactionId || startData.response?.transactionId || "";
-  if (!tid) throw new Error("لم يرجع transactionId من start");
+  const candidates = [
+    "/v2/liveness/start",
+    "/api/v2/liveness/start",
+    "/v2/liveness/session",
+    "/api/v2/liveness/session",
+    "/liveness-check/",
+  ];
+
+  let tid = "";
+  let tried = [];
+
+  for (const path of candidates) {
+    try {
+      const res = await apiFetch(path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(startPayload)
+      });
+      const raw = JSON.stringify(res.data).slice(0, 500);
+      tried.push(`${path} → HTTP ${res.status}: ${raw}`);
+      showMsg("msg4", `tries:\n${tried.join("\n")}`, true, true);
+
+      const d = res.data || {};
+      tid = d.transactionId || d.transaction_id
+         || d.data?.transactionId || d.response?.transactionId
+         || d.result?.transactionId || d.ResultMessage?.transactionId
+         || d.transaction?.id || "";
+      if (tid) {
+        showMsg("msg4", `نجح ${path} — tid=${tid}`, true, true);
+        break;
+      }
+    } catch (e) {
+      tried.push(`${path} → ERR: ${e.message}`);
+    }
+  }
+
+  if (!tid) {
+    throw new Error("no transactionId — الردود:\n" + tried.join("\n"));
+  }
   state.transactionId = tid;
 
-  showMsg("msg4", `2/3 إرسال الفيديو (video) — tid=${tid}`, true, true);
+  showMsg("msg4", `2/3 إرسال الفيديو — tid=${tid}`, true, true);
   const vidRes = await apiFetch(`/v2/liveness/video?transactionId=${encodeURIComponent(tid)}&tag=liveness_default`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
@@ -723,7 +744,7 @@ async function runLiveness(b64video) {
   });
   showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
 
-  showMsg("msg4", `3/3 التحقق النهائي (v2/liveness) — tid=${tid}`, true, true);
+  showMsg("msg4", `3/3 التحقق النهائي — tid=${tid}`, true, true);
   const finRes = await apiFetch(`/v2/liveness?sig=&transactionId=${encodeURIComponent(tid)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
