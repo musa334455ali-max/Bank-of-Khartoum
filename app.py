@@ -1,6 +1,15 @@
 #!/usr/bin/env python3
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
+
+Flow:
+  1. phone + email -> captcha JWT -> new-user-details -> UserId
+  2. OTP -> ValidateOTP
+  3. passport -> upload-multiple -> process_files_reg -> fetch-result
+  4. liveness on :20443 (start -> video -> wait -> liveness final)
+     -> face_match_reg on :18443 (with sessionId)
+     -> fetch-result on :18443
+  5. bank form -> create-customer-account on :18443
 """
 
 from flask import Flask, Response, request
@@ -402,15 +411,21 @@ const state = {
   otp: "", docBase64: null,
   docType: "SudanPassport",
   docTypeArabic: "جواز سفر",
+  videoBase64: null, transactionId: null, sig: null, sessionId: null,
+  livenessStatus: "",
   signatureBase64: null,
   ocr: {
     Passport_Num: "P15977058",
-    Expiry_DATE: "2036/11/01",
-    BIRTH_DATE: "2008/05/14",
+    Expiry_DATE: "2036-11-01",
+    BIRTH_DATE: "2008-05-14",
     Gender: "Male",
     POI: "KHARTOUM",
-    ISSUE_DATE: "2026/11/02",
+    ISSUE_DATE: "2026-11-02",
     NID_Num: "11218025952",
+    FIRST: "MUSA",
+    SECOND: "ALI",
+    THIRD: "IBRAHIM",
+    LAST: "AHMED",
     FULLNAME: "MUSA ALI IBRAHIM AHMED",
   }
 };
@@ -652,12 +667,232 @@ document.getElementById("next3").addEventListener("click", async () => {
 });
 document.getElementById("back3").addEventListener("click", () => goTo(2));
 
-document.getElementById("startCamera").addEventListener("click", () => {
-  showMsg("msg4", "تخطي التحقق من الوجه — الانتقال مباشرة إلى استمارة البنك...", true, true);
-  setTimeout(() => goTo(5), 800);
+const video = document.getElementById("selfieVideo");
+const placeholder = document.getElementById("videoPlaceholder");
+const startBtn = document.getElementById("startCamera");
+const captureBtn = document.getElementById("captureBtn");
+let stream = null;
+let recorder = null;
+let chunks = [];
+let recording = false;
+
+startBtn.addEventListener("click", async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user" }, audio: false
+    });
+    video.srcObject = stream;
+    video.classList.remove("hidden");
+    placeholder.classList.add("hidden");
+    startBtn.classList.add("hidden");
+    captureBtn.classList.remove("hidden");
+    hideMsg("msg4");
+  } catch (err) {
+    showMsg("msg4", "تعذر فتح الكاميرا: " + err.message, false);
+  }
+});
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result.split(",")[1]);
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+async function runLiveness(b64video) {
+  showMsg("msg4", "1/4 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
+  const startPayload = {
+    type: 1, tag: "", tenant: null, env: null,
+    metadata: {
+      platform: "Web", osVersion: "12.0.0", sdkVersion: "8.5",
+      hostAppId: "https://onlineaccount.bok-sd.com",
+      userID: state.userId,
+      deviceModel: "Android/12.0.0 Brave/159.0.0.0",
+      hostAppVersion: "Brave/159.0.0.0",
+      rawCH: {
+        brands: [
+          { brand: "Brave", version: "159" },
+          { brand: "Not/A)Brand", version: "8" },
+          { brand: "Chromium", version: "159" }
+        ],
+        mobile: true, platform: "Android", platformVersion: "12.0.0"
+      },
+      cameraState: [],
+      serviceUrl: "https://onlineaccount.bok-sd.com:20443",
+      currentCameraInfo: {},
+      rawUA: navigator.userAgent,
+      ramTotalGB: 8
+    }
+  };
+
+  const startRes = await apiFetch("/v2/liveness/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(startPayload)
+  });
+  showMsg("msg4", `start (HTTP ${startRes.status}): ${JSON.stringify(startRes.data).slice(0, 500)}`, true, true);
+
+  const sd = startRes.data || {};
+  const tid = sd.transactionId || sd.transaction_id
+           || sd.data?.transactionId || sd.response?.transactionId
+           || sd.result?.transactionId || sd.ResultMessage?.transactionId || "";
+  if (!tid) throw new Error("no transactionId in start response");
+  state.transactionId = tid;
+
+  const bin = atob(b64video);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+  showMsg("msg4", `2/4 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
+  const vidRes = await apiFetch(`/v2/liveness/video?transactionId=${encodeURIComponent(tid)}&tag=liveness_default`, {
+    method: "POST",
+    headers: { "Content-Type": "application/octet-stream" },
+    body: bytes
+  });
+  showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
+
+  const vd = vidRes.data || {};
+  const sig = vd.sig || vd.signature || vd.data?.sig || vd.data?.signature
+           || vd.result?.sig || vd.ResultMessage?.sig || "";
+  state.sig = sig;
+
+  // انتظار معالجة الفيديو
+  showMsg("msg4", "انتظار 3 ثوانٍ لمعالجة الفيديو...", true, true);
+  await new Promise(r => setTimeout(r, 3000));
+
+  showMsg("msg4", `3/4 التحقق النهائي (api/v2/liveness) — tid=${tid} sig=${sig.slice(0,20)}...`, true, true);
+  const finRes = await apiFetch(`/v2/liveness?sig=${encodeURIComponent(sig)}&transactionId=${encodeURIComponent(tid)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transactionId: tid, sig: sig })
+  });
+  showMsg("msg4", `liveness (HTTP ${finRes.status}): ${JSON.stringify(finRes.data).slice(0, 500)}`, true, true);
+
+  // جلب النتيجة النهائية
+  await new Promise(r => setTimeout(r, 2000));
+  showMsg("msg4", `4/4 جلب النتيجة النهائية — tid=${tid}`, true, true);
+  let finalRes = null;
+  try {
+    finalRes = await apiFetch(`/v2/liveness?transactionId=${encodeURIComponent(tid)}`, { method: "GET" });
+    showMsg("msg4", `final (HTTP ${finalRes.status}): ${JSON.stringify(finalRes.data).slice(0, 500)}`, true, true);
+  } catch (e) {
+    showMsg("msg4", "GET final فشل: " + e.message, true, true);
+  }
+
+  const lv = (finalRes?.data) || (finRes.data) || {};
+  const lvSession = lv.sessionId ?? lv.session_id ?? "";
+  if (lvSession) state.sessionId = lvSession;
+  state.livenessStatus = lv.status ?? lv.livenessStatus ?? lv.result ?? "";
+
+  return { tid, sig, sessionId: lvSession, livenessStatus: state.livenessStatus };
+}
+
+async function sendFaceMatchReg(transactionId, sessionId) {
+  showMsg("msg4", "جاري مطابقة الوجه (face_match_reg)...", true, true);
+  const res = await apiFetch("/face_match_reg/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      UserID: state.userId,
+      scrutinydoctype: state.docType,
+      language: "Arabic",
+      transactionId: transactionId || "",
+      sessionId: sessionId || ""
+    })
+  });
+  return res;
+}
+
+async function sendFetchResult() {
+  showMsg("msg4", "جاري جلب نتيجة OCR (fetch-result)...", true, true);
+  const res = await apiFetch("/fetch-result/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ UserID: state.userId, language: "Arabic" })
+  });
+  return res;
+}
+
+captureBtn.addEventListener("click", async () => {
+  if (recording) return;
+  recording = true;
+  captureBtn.style.background = "#999";
+  hideMsg("msg4");
+
+  try {
+    const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+      ? "video/webm;codecs=vp9"
+      : (MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "video/mp4");
+    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1500000 });
+    chunks = [];
+    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    recorder.onstop = async () => {
+      if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+      video.classList.add("hidden");
+      captureBtn.classList.add("hidden");
+      recording = false;
+      captureBtn.style.background = "#e53935";
+
+      const blob = new Blob(chunks, { type: mime });
+      const b64 = await blobToBase64(blob);
+      state.videoBase64 = b64;
+
+      try {
+        const lv = await runLiveness(b64);
+        const tid = lv.tid || "";
+        const sessionId = lv.sessionId || "";
+
+        showMsg("msg4", `liveness status=${lv.livenessStatus} — الانتقال إلى face_match_reg`, true, true);
+
+        const fmReg = await sendFaceMatchReg(tid, sessionId);
+        const rawFmReg = JSON.stringify(fmReg.data, null, 2);
+        showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg}`, true, true);
+
+        const fd = fmReg.data || {};
+        const frm = fd.ResultMessage || fd.resultMessage || fd.result || fd || {};
+        const rmStatus = String(frm.status ?? fd.status ?? "");
+        const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence
+                           ?? fd.fvconfidence ?? fd.confidence
+                           ?? frm.result?.fvconfidence ?? frm.result?.confidence
+                           ?? fd.result?.fvconfidence ?? fd.result?.confidence
+                           ?? "";
+        const fmessage = frm.message ?? frm.Message ?? fd.message ?? "";
+
+        if (rmStatus !== "00") {
+          showMsg("msg4",
+            `فشل face_match_reg\nResultMessage.status=${rmStatus}\nconfidence=${fvconfidence}\nmessage=${fmessage}\n\nraw:\n${rawFmReg.slice(0, 900)}`,
+            false
+          );
+          return;
+        }
+
+        const fr = await sendFetchResult();
+        const rawFr = JSON.stringify(fr.data, null, 2);
+        showMsg("msg4", `fetch-result raw (HTTP ${fr.status}): ${rawFr.slice(0, 900)}`, true, true);
+
+        setTimeout(() => {
+          showMsg("msg4", `نجحت المطابقة (confidence=${fvconfidence}). الانتقال للاستمارة...`, true);
+          goTo(5);
+        }, 5000);
+      } catch (err) {
+        showMsg("msg4", "فشل الإرسال: " + err.message, false);
+      }
+    };
+
+    recorder.start();
+    setTimeout(() => { if (recorder && recorder.state !== "inactive") recorder.stop(); }, 10000);
+
+  } catch (err) {
+    showMsg("msg4", "تعذر بدء التسجيل: " + err.message, false);
+    recording = false;
+    captureBtn.style.background = "#e53935";
+  }
 });
 
 document.getElementById("back4").addEventListener("click", () => {
+  if (stream) stream.getTracks().forEach(t => t.stop());
   goTo(3);
 });
 
@@ -701,8 +936,8 @@ document.getElementById("submit5").addEventListener("click", async () => {
       customerdetails: [
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "1", Question: "Account Type", QuestionType: "input", Answer: "حساب توفير/ إدخاري" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "2", Question: "Branch", QuestionType: "input", Answer: "الرميلة" },
-        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "3", Question: "Issuance Date", QuestionType: "date", Answer: "2026-11-02" },
-        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "4", Question: "Expiry Date", QuestionType: "date", Answer: "2036-11-01" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "3", Question: "Issuance Date", QuestionType: "date", Answer: state.ocr.ISSUE_DATE },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "4", Question: "Expiry Date", QuestionType: "date", Answer: state.ocr.Expiry_DATE },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "5", Question: "ID Number", QuestionType: "input", Answer: state.ocr.Passport_Num },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "6", Question: "Place of Issuance", QuestionType: "input", Answer: state.ocr.POI },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "7", Question: "FirstName in English", QuestionType: "input", Answer: first },
@@ -718,18 +953,18 @@ document.getElementById("submit5").addEventListener("click", async () => {
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "31", Question: "Area", QuestionType: "input", Answer: "" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "32", Question: "City", QuestionType: "input", Answer: "" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "33", Question: "District", QuestionType: "input", Answer: "" },
-        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "33", Question: "Details(Street, Block, House No etc)", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "34", Question: "Details(Street, Block, House No etc)", QuestionType: "input", Answer: "" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "17", Question: "Country of Birth", QuestionType: "select", Answer: "السودان" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "18", Question: "Nationality", QuestionType: "input", Answer: "السودان" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "19", Question: "Marital Status", QuestionType: "select", Answer: "أعزب" },
-        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "20", Question: "No of Spouse", QuestionType: "input" },
-        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "21", Question: "No of Children", QuestionType: "input" },
-        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "22", Question: "Date of Birth", QuestionType: "date", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "20", Question: "No of Spouse", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "21", Question: "No of Children", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "22", Question: "Date of Birth", QuestionType: "date", Answer: state.ocr.BIRTH_DATE },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "23", Question: "Country of Residence", QuestionType: "input", Answer: "السودان" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "24", Question: "Educational Qualification", QuestionType: "select", Answer: "ثانوى" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "25", Question: "Employment Status", QuestionType: "select", Answer: "أعمال حرة" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "27", Question: "Primary Source of Income", QuestionType: "select", Answer: "مرتب" },
-        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "29", Question: "Additional Source of Income", QuestionType: "input", Answer: "لا يوجد " },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "28", Question: "Additional Source of Income", QuestionType: "input", Answer: "لا يوجد " },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "29", Question: "Monthly Income Range(SDG)", QuestionType: "input", Answer: "50000000" },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "26", Question: "Employer Name", QuestionType: "input", Answer: "الخرطوم " },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "35", Question: "Currency(s)", QuestionType: "input", Answer: "SDG" },
@@ -740,7 +975,7 @@ document.getElementById("submit5").addEventListener("click", async () => {
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "40", Question: "Gender", QuestionType: "input", Answer: state.ocr.Gender },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "41", Question: "National ID No", QuestionType: "input", Answer: state.ocr.NID_Num },
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "42", Question: "ID Type", QuestionType: "input", Answer: "جواز سفر" },
-        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "42", Question: "Signature", QuestionType: "image", Answer: state.signatureBase64 }
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "43", Question: "Signature", QuestionType: "image", Answer: state.signatureBase64 }
       ]
     };
 
