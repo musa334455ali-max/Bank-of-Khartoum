@@ -1,19 +1,7 @@
+
 #!/usr/bin/env python3
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
-
-Flow:
-  1. phone + email -> captcha JWT -> new-user-details -> UserId
-  2. OTP -> ValidateOTP
-  3. passport -> upload-multiple -> process_files_reg -> fetch-result
-  4. liveness on :20443 (start -> video -> liveness, code 203 = success)
-     -> face_match_reg on :18443 (transactionId from start)
-     -> fetch-result on :18443
-  5. bank form
-
-Run:
-    pip install flask requests
-    python app.py
 """
 
 from flask import Flask, Response, request
@@ -380,7 +368,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <button class="btn btn-secondary" id="back4">خطوة سابقة</button>
       <button class="btn btn-primary" id="startCamera">لبدء</button>
     </div>
-    <button class="capture-btn hidden" id="captureBtn" title="تسجيل 3 ثوان"></button>
+    <button class="capture-btn hidden" id="captureBtn" title="تسجيل 10 ثوان"></button>
     <div class="status-msg hidden" id="msg4"></div>
   </section>
 
@@ -726,11 +714,16 @@ async function runLiveness(b64video) {
   if (!tid) throw new Error("no transactionId in start response");
   state.transactionId = tid;
 
-  showMsg("msg4", `2/3 إرسال الفيديو — tid=${tid}`, true, true);
+  // Convert base64 → binary bytes (as in original app: <binary body>)
+  const bin = atob(b64video);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+  showMsg("msg4", `2/3 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
   const vidRes = await apiFetch(`/v2/liveness/video?transactionId=${encodeURIComponent(tid)}&tag=liveness_default`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
-    body: b64video
+    body: bytes
   });
   showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
 
@@ -756,9 +749,10 @@ async function sendFaceMatchReg(transactionId) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       UserID: state.userId,
-      scrutinydoctype: state.docTypeArabic,
+      scrutinydoctype: state.docType,   // "SudanPassport" — كما في upload-multiple
       language: "Arabic",
-      transactionId: transactionId || ""
+      transactionId: transactionId || "",
+      sessionId: state.sessionId || ""
     })
   });
   return res;
@@ -784,7 +778,7 @@ captureBtn.addEventListener("click", async () => {
     const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
       ? "video/webm;codecs=vp9"
       : (MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "video/mp4");
-    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 400000 });
+    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1500000 });
     chunks = [];
     recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
     recorder.onstop = async () => {
@@ -825,13 +819,19 @@ captureBtn.addEventListener("click", async () => {
         showMsg("msg4", `liveness OK (code=${lvCode}, sessionId=${lvSessionId}) — الانتقال إلى face_match_reg`, true);
         const fmReg = await sendFaceMatchReg(tid);
         const rawFmReg = JSON.stringify(fmReg.data, null, 2);
-        showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg.slice(0, 900)}`, true, true);
+        showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg}`, true, true);
 
         const fd = fmReg.data || {};
         const frm = fd.ResultMessage || fd.resultMessage || fd.result || fd || {};
-        const fvstatus = frm.fvstatus ?? frm.fvStatus ?? frm.status ?? fd.status ?? "";
-        const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence ?? "";
-        const fmessage = frm.message ?? frm.Message ?? fd.message ?? "";
+        const fvstatus = frm.fvstatus ?? frm.fvStatus ?? frm.status
+                       ?? fd.status ?? fd.result?.status ?? "";
+        const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence
+                           ?? fd.fvconfidence ?? fd.fvConfidence ?? fd.confidence
+                           ?? frm.result?.fvconfidence ?? frm.result?.confidence
+                           ?? fd.result?.fvconfidence ?? fd.result?.confidence
+                           ?? "";
+        const fmessage = frm.message ?? frm.Message ?? fd.message
+                       ?? frm.result?.message ?? fd.result?.message ?? "";
 
         const faceOk =
           ["00", "0", "success"].includes(String(fvstatus).toLowerCase())
@@ -839,9 +839,10 @@ captureBtn.addEventListener("click", async () => {
           || frm.success === true;
 
         if (!faceOk) {
-          setTimeout(() => {
-            showMsg("msg4", `فشل face_match_reg (status=${fvstatus}, confidence=${fvconfidence}): ${fmessage}`, false);
-          }, 6000);
+          showMsg("msg4",
+            `فشل face_match_reg\nstatus=${fvstatus}\nconfidence=${fvconfidence}\nmessage=${fmessage}\n\nraw:\n${rawFmReg.slice(0, 900)}`,
+            false
+          );
           return;
         }
 
@@ -859,7 +860,7 @@ captureBtn.addEventListener("click", async () => {
     };
 
     recorder.start();
-    setTimeout(() => { if (recorder && recorder.state !== "inactive") recorder.stop(); }, 3000);
+    setTimeout(() => { if (recorder && recorder.state !== "inactive") recorder.stop(); }, 10000);
 
   } catch (err) {
     showMsg("msg4", "تعذر بدء التسجيل: " + err.message, false);
