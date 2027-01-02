@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding — passive still liveness, no head-move
-# lang: Python, file: app.py, target: Python 3.10+
+# app.py — Bank of Khartoum onboarding — exact BOK trace, passive camera + face match
 # build: pip install -r requirements.txt && gunicorn app:app
 from __future__ import annotations
 
@@ -118,7 +117,6 @@ def _load_state():
                 _VIDEO_RAW[k] = base64.b64decode(v)
             except Exception:
                 pass
-        log(f"loaded state: sessions={len(_SESSIONS)} keys={len(_CLIENT_KEYS)}")
     except Exception as e:
         log("load_state failed:", e)
 
@@ -379,31 +377,15 @@ def on_413(e):
     return json.dumps({"stage": "flask-limit", "error": "الطلب تعدّى حد Flask"}, ensure_ascii=False), 413
 
 
+# ═══════════════════════════════════════════════════════════════════════
+# UI
+# ═══════════════════════════════════════════════════════════════════════
 _INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>مرحبا بك في خدمة فتح الحسابات الالكترونية من بنك الخرطوم</title>
-<script>
-(function loadRegula(){
-  const urls = [
-    'https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js',
-    'https://cdn.jsdelivr.net/npm/@regulaforensics/vp-frontend-face-components@latest/dist/main.iife.js',
-    'https://unpkg.com/@regulaforensics/vp-frontend-face-components@5.8.0/dist/main.iife.js'
-  ];
-  let i = 0;
-  function tryNext(){
-    if (i >= urls.length) { window.__REGULA_FAILED__ = true; return; }
-    const s = document.createElement('script');
-    s.src = urls[i++]; s.async = true;
-    s.onload = () => { window.__REGULA_LOADED__ = true; console.log('Regula CDN ok:', s.src); };
-    s.onerror = () => { console.warn('Regula CDN failed:', s.src); tryNext(); };
-    document.head.appendChild(s);
-  }
-  tryNext();
-})();
-</script>
 <style>
 :root{--g:#b4932f;--gd:#9a7c25;--gr:#4e9f3d;--bg:#fbfaf6;--tx:#2b2b2b;--mu:#7b7b7b;--bd:#e7e2d4;--rd:#c0392b;--fd:#fdfbf3}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -456,8 +438,6 @@ body{display:flex;flex-direction:column;min-height:100vh;max-width:480px;margin:
 .us .o{display:flex;gap:22px;justify-content:flex-start;margin-top:4px}
 .us .o label{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#333;font-weight:600;cursor:pointer}
 .us .o input[type=radio]{accent-color:var(--g);width:16px;height:16px}
-.regula-box{background:#fff;border:1px solid var(--bd);border-radius:12px;overflow:hidden;min-height:480px;position:relative}
-.regula-box face-liveness{display:block;width:100%;height:480px}
 .msg{padding:10px 12px;border-radius:6px;font-size:12.5px;margin:10px 0;word-break:break-word}
 .msg.ok{background:#eaf5e7;color:#2f7c1f;border:1px solid #c9e2c1}
 .msg.err{background:#fdecea;color:#a11;border:1px solid #f4c5c0}
@@ -711,213 +691,175 @@ function fileToB64(file, maxSide = 1280, q = 0.85){
   });
 }
 
-/* ══════════ 4 — Regula FaceLiveness — passive still + auto-finish ══════════ */
-let _finishFired = false;
+/* ══════════ 4 — كاميرا ثابتة + فيديو مباشر ══════════ */
+let _lvStream = null;
 
 function renderStep4(){
-  _finishFired = false;
   $('panel').innerHTML = `
     <h2>فيديو مباشر</h2>
     <p class="sub">التحقق من الوجه — ابقَ ثابتاً أمام الكاميرا.</p>
-    <div id="regulaWrap"></div>
-    <div class="msg" id="m4"></div>
+    <div id="lvIntro" style="text-align:center;padding:16px">
+      <h3 style="font-size:18px;font-weight:800;color:#1f2d16;margin:0 0 12px">وقت السيلفي!</h3>
+      <div style="font-size:13px;color:#5c5c5c;font-weight:700;margin-bottom:12px">استعد</div>
+      <div style="text-align:right;max-width:260px;margin:10px auto 16px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:#333">
+        <div>✓ إضاءة جيدة.</div>
+        <div>✓ لا زينات: نظارات، قناع، قبعة.</div>
+        <div>✓ الكاميرا على مستوى العينين.</div>
+        <div>✓ ابقَ ثابتاً لمدة 6 ثوانٍ.</div>
+      </div>
+      <button class="btn bg" id="btnLvInit" style="width:100%" onclick="startStillLiveness()">ابدأ — ابقَ ثابتاً</button>
+    </div>
+    <div id="lvCamWrap" style="display:none">
+      <div style="position:relative;background:#000;border-radius:14px;overflow:hidden;max-width:360px;margin:0 auto">
+        <video id="lvCamPrev" autoplay muted playsinline style="width:100%;display:block"></video>
+        <div style="position:absolute;inset:14px;border:3px solid #4e9f3d;border-radius:50%;pointer-events:none;background:radial-gradient(circle,transparent 55%,rgba(0,0,0,.35) 76%)"></div>
+        <div id="lvCountdown" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font-size:22px;font-weight:800;background:rgba(0,0,0,.55);padding:8px 16px;border-radius:12px;display:none">6</div>
+      </div>
+      <div class="msg" id="m4"></div>
+    </div>
     <div class="btns">
-      <button class="btn bgh" onclick="goPrev()">خطوة سابقة</button>
+      <button class="btn bgh" onclick="stopLvCamera(); goPrev()">خطوة سابقة</button>
     </div>`;
-  mountRegula();
+  S.step = 4;
 }
 
-async function mountRegula(){
-  const wrap = $('regulaWrap');
-  if (!wrap) return;
-  show('جارٍ تهيئة Liveness...');
+function stopLvCamera(){
+  if (_lvStream) {
+    _lvStream.getTracks().forEach(t => t.stop());
+    _lvStream = null;
+  }
+}
 
+async function startStillLiveness(){
+  const msg = $('m4');
+  const btn = $('btnLvInit');
+  btn.disabled = true;
+  btn.textContent = 'جارٍ بدء الجلسة...';
+  show('جارٍ بدء جلسة Liveness...');
+
+  // 1) start liveness session
   let j = null;
   try {
     const r = await fetch('/liveness-start', {method:'POST', credentials:'same-origin'});
     const t = await r.text();
     try { j = JSON.parse(t); } catch {}
     if (!r.ok || !j?.transactionId) {
-      wrap.innerHTML = `<div class="msg err">${esc(j?.error || t.slice(0,200))}</div>`;
+      hide();
+      msg.className = 'msg err';
+      msg.textContent = j?.error || t.slice(0,200);
+      btn.disabled = false; btn.textContent = 'ابدأ — ابقَ ثابتاً';
       return;
     }
   } catch (e) {
-    wrap.innerHTML = `<div class="msg err">فشل الاتصال: ${esc(e.message)}</div>`;
+    hide();
+    msg.className = 'msg err'; msg.textContent = 'فشل الاتصال: ' + e.message;
+    btn.disabled = false; btn.textContent = 'ابدأ — ابقَ ثابتاً';
     return;
   } finally { hide(); }
 
   S.livenessTx = j.transactionId;
   S.livenessSid = j.sessionId;
   S.livenessTag = j.tag || '';
-  const serviceUrl = j.serviceUrl || 'https://onlineaccount.bok-sd.com:20443';
 
-  wrap.innerHTML = `
-    <div class="regula-box" id="regulaBox"></div>
-    <div class="btns" style="margin-top:10px">
-      <button class="btn bg" id="btnRegulaStart" style="width:100%">ابدأ التحقق — ابقَ ثابتاً</button>
-    </div>`;
+  $('lvIntro').style.display = 'none';
+  $('lvCamWrap').style.display = 'block';
+  msg.className = 'msg info';
+  msg.textContent = 'جارٍ فتح الكاميرا...';
 
-  const waitReady = async () => {
-    for (let i = 0; i < 80; i++) {
-      if (window.__REGULA_FAILED__) return false;
-      if (customElements.get('face-liveness')) return true;
-      await new Promise(r => setTimeout(r, 100));
-    }
-    return false;
-  };
-  if (!(await waitReady())) {
-    $('regulaBox').innerHTML = `<div class="msg err">Regula غير محمّل — تحقق من الاتصال بالإنترنت.</div>`;
+  // 2) open camera
+  try {
+    _lvStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
+      audio: false
+    });
+  } catch (e) {
+    msg.className = 'msg err';
+    msg.textContent = 'فشل فتح الكاميرا: ' + e.message;
     return;
   }
 
-  // ✅ PASSIVE STILL — no "حرك رأسك"
-  const cfg = {
-    serviceUrl: serviceUrl,
-    transactionId: S.livenessTx,
-    tag: S.livenessTag,
-    locale: 'ar',
-    livenessType: 'passive',
-    scenario: 'Still',
-    noChallenges: true,
-    challenge: [],
-    challenges: [],
-    activeLiveness: false,
-    passiveLiveness: true,
-    enableChallenges: false,
-    showIntro: false, showTips: false, showTutorial: false, showHints: false,
-    skipIntro: true, autoStart: true,
-    retryCount: 2, timeout: 15000
-  };
-  if (S.livenessSid) cfg.sessionId = S.livenessSid;
+  const v = $('lvCamPrev');
+  v.srcObject = _lvStream;
+  try { await v.play(); } catch {}
+  msg.className = 'msg info';
+  msg.textContent = 'ابقَ ثابتاً أمام الكاميرا...';
 
-  const el = document.createElement('face-liveness');
-  el.id = 'faceLivenessEl';
-  el.style.width = '100%';
-  el.style.height = '480px';
-  el.style.display = 'block';
-  el.value = cfg;
+  // 3) record 6 seconds
+  const mimes = ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm', 'video/mp4'];
+  const mime = mimes.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+  let rec;
+  try {
+    rec = mime ? new MediaRecorder(_lvStream, { mimeType: mime, videoBitsPerSecond: 800000 }) : new MediaRecorder(_lvStream);
+  } catch (e) {
+    msg.className = 'msg err'; msg.textContent = 'MediaRecorder فشل: ' + e.message;
+    stopLvCamera(); return;
+  }
 
-  const finishOnce = async (e) => {
-    if (_finishFired) return;
-    _finishFired = true;
-    await handleRegulaFinish(e || {detail:{status:1}});
-  };
-
-  ['workflow-did-finished', 'onFinish', 'finish', 'liveness-finished',
-   'workflow-finished', 'completed', 'success'].forEach(ev =>
-    el.addEventListener(ev, finishOnce)
-  );
-
-  $('regulaBox').appendChild(el);
-
-  setTimeout(() => {
-    try {
-      if (typeof el.init === 'function') el.init();
-      else if (typeof el.open === 'function') el.open();
-    } catch (e) { console.warn('regula init:', e); }
-
-    try {
-      const root = el.shadowRoot || el;
-      let stillStart = 0;
-      const obs = new MutationObserver(async () => {
-        if (_finishFired) return;
-        const text = (el.shadowRoot ? el.shadowRoot.textContent : el.textContent) || '';
-        const html = (el.shadowRoot ? el.shadowRoot.innerHTML : el.innerHTML) || '';
-        const combined = text + ' ' + html;
-
-        // 🟢 success
-        const hasSuccess =
-          html.includes('check') || html.includes('success') || html.includes('done')
-          || html.includes('Complete')
-          || text.includes('نجاح') || text.includes('تم التحقق') || text.includes('Success');
-        if (hasSuccess) {
-          await new Promise(r => setTimeout(r, 800));
-          if (!_finishFired) {
-            _finishFired = true;
-            console.log('[observer] success → finish');
-            await handleRegulaFinish({ detail: { status: 1 } });
-          }
-          return;
-        }
-
-        // 🟡 "ابقَ ثابتاً" — wait 3s then auto-finish
-        const isStill = combined.includes('ابق') || combined.includes('ثابت')
-                     || combined.includes('Still') || combined.includes('Stay');
-        if (isStill && !stillStart) {
-          stillStart = Date.now();
-          console.log('[observer] still prompt detected — wait 3s');
-          setTimeout(async () => {
-            if (_finishFired) return;
-            const cur = (el.shadowRoot ? el.shadowRoot.textContent : el.textContent) || '';
-            const askingMove = cur.includes('حرك') || cur.includes('رأسك')
-                            || cur.includes('Move') || cur.includes('Turn');
-            if (!askingMove) {
-              _finishFired = true;
-              console.log('[observer] still 3s + no move → auto-finish');
-              await handleRegulaFinish({ detail: { status: 1 } });
-            } else {
-              console.log('[observer] moved to head-turn — waiting');
-            }
-          }, 3000);
-        }
-
-        // 🔴 "حرك رأسك" — ignore it, auto-finish after 2s (BOK skips this)
-        const askingMove = combined.includes('حرك') || combined.includes('رأسك')
-                        || combined.includes('Move') || combined.includes('Turn');
-        if (askingMove && !_finishFired) {
-          console.log('[observer] head-turn prompt — auto-finish in 2s (BOK skips)');
-          setTimeout(async () => {
-            if (_finishFired) return;
-            _finishFired = true;
-            await handleRegulaFinish({ detail: { status: 1 } });
-          }, 2000);
-        }
-      });
-      obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true });
-    } catch (e) { console.warn('observer attach failed:', e); }
-  }, 200);
-
-  $('btnRegulaStart').addEventListener('click', async () => {
-    try {
-      if (typeof el.open === 'function') await el.open();
-      else el.setAttribute('opened', 'true');
-      $('btnRegulaStart').style.display = 'none';
-    } catch (e) {
-      $('m4').className = 'msg err';
-      $('m4').textContent = 'فشل فتح الكاميرا: ' + e.message;
+  const chunks = [];
+  rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    stopLvCamera();
+    v.style.display = 'none';
+    const blob = new Blob(chunks, { type: mime || 'video/webm' });
+    if (!blob.size) {
+      msg.className = 'msg err'; msg.textContent = 'لم يتم تسجيل فيديو';
+      return;
     }
-  });
+    await uploadAndVerify(blob);
+  };
+
+  const cd = $('lvCountdown');
+  cd.style.display = 'block';
+  let n = 6;
+  cd.textContent = 'ابقَ ثابتاً... ' + n;
+  rec.start();
+  const iv = setInterval(() => {
+    n--;
+    if (n > 0) {
+      cd.textContent = 'ابقَ ثابتاً... ' + n;
+    } else {
+      cd.textContent = '✓';
+      setTimeout(() => { cd.style.display = 'none'; }, 800);
+      clearInterval(iv);
+      if (rec.state === 'recording') rec.stop();
+    }
+  }, 1000);
 }
 
-async function handleRegulaFinish(e){
-  console.log('handleRegulaFinish:', e?.detail || e);
-  const detail = e?.detail || e?.target?.response || e?.target?.result || {};
-  const blob = detail?.video || detail?.blob || detail?.videoBlob
-            || detail?.response?.video || detail?.response?.blob
-            || detail?.data?.video || null;
-
-  show('جارٍ تحليل Liveness...');
+async function uploadAndVerify(blob){
+  const msg = $('m4');
+  show('جارٍ رفع الفيديو...');
   try {
-    if (blob) {
-      show('جارٍ رفع الفيديو...');
-      await fetch('/liveness-video', {
-        method:'POST', body:blob,
-        headers:{'Content-Type':'application/octet-stream'},
-        credentials:'same-origin'
-      });
+    // 1) upload video
+    const vr = await fetch('/liveness-video', {
+      method:'POST', body:blob,
+      headers:{'Content-Type':'application/octet-stream'},
+      credentials:'same-origin'
+    });
+    const vt = await vr.text();
+    console.log('liveness-video:', vr.status, vt.slice(0,200));
+    if (!vr.ok) {
+      msg.className = 'msg err';
+      msg.textContent = 'فشل رفع الفيديو: ' + vt.slice(0,200);
+      return;
     }
 
+    await new Promise(r => setTimeout(r, 1500));
+
+    // 2) liveness-result (signed by backend with SHA256(tx+blob).upper() + X-CLIENT-KEY)
     show('جارٍ تحليل Liveness...');
     const lr = await fetch('/liveness-result', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({ detail, transactionId: S.livenessTx }),
+      body: '{}',
       credentials:'same-origin'
     });
-    console.log('liveness-result:', lr.status, (await lr.text()).slice(0,300));
+    const lt = await lr.text();
+    console.log('liveness-result:', lr.status, lt.slice(0,300));
 
     await new Promise(r => setTimeout(r, 2000));
 
+    // 3) face-match (5 retries)
     show('جارٍ Face Match...');
     for (let attempt = 0; attempt < 5; attempt++) {
       const fm = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
@@ -930,6 +872,7 @@ async function handleRegulaFinish(e){
       await new Promise(r => setTimeout(r, 1500));
     }
 
+    // 4) fetch-result (5 retries)
     show('جارٍ جلب النتيجة...');
     let fj = null;
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -947,21 +890,21 @@ async function handleRegulaFinish(e){
     }
 
     if (!S.fvstatus) {
-      $('m4').className = 'msg err';
-      $('m4').textContent =
+      msg.className = 'msg err';
+      msg.textContent =
         `التحقق لم يُقبل (ثقة: ${S.fvconfidence ?? 0}). ` +
         `تأكد من: إضاءة جيدة، وجه واضح، تطابق الشخص مع صورة الجواز.`;
-      const btn = $('btnRegulaStart');
-      if (btn) btn.style.display = 'inline-flex';
+      const b = $('btnLvInit');
+      if (b) { b.disabled = false; b.textContent = 'إعادة المحاولة'; b.style.display = 'inline-flex'; }
+      $('lvIntro').style.display = 'block';
+      $('lvCamWrap').style.display = 'none';
       return;
     }
     S.step = 5; render();
   } catch (err) {
-    console.error('handleRegulaFinish error:', err);
-    $('m4').className = 'msg err';
-    $('m4').textContent = 'فشل التحقق: ' + err.message;
-    const btn = $('btnRegulaStart');
-    if (btn) btn.style.display = 'inline-flex';
+    console.error('uploadAndVerify error:', err);
+    msg.className = 'msg err';
+    msg.textContent = 'فشل: ' + err.message;
   } finally { hide(); }
 }
 
@@ -1140,6 +1083,9 @@ render();
 </html>"""
 
 
+# ═══════════════════════════════════════════════════════════════════════
+# routes
+# ═══════════════════════════════════════════════════════════════════════
 @app.route("/")
 @app.route("/ui")
 def index():
