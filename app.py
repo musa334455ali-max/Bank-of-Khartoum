@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding with Regula FaceLiveness (passive)
+# app.py — Bank of Khartoum onboarding — exact BOK liveness trace
 # lang: Python, file: app.py, target: Python 3.10+
 # build: pip install -r requirements.txt && gunicorn app:app
 from __future__ import annotations
@@ -39,7 +39,6 @@ app.config["PERMANENT_SESSION_LIFETIME"] = 3600 * 4
 BASE = "https://onlineaccount.bok-sd.com"
 UA_BASE = "https://onlineaccount.bok-sd.com:18443/"
 LV_BASE = "https://onlineaccount.bok-sd.com:20443"
-REGULA_BASE = "https://faceapi.regulaforensics.com"
 
 _STATIC_HEADER = (
     '{"buffer":"BAhINMphybWPjFhUdgfrsZJ1GwHis/wa4ZRmfJDq+63orENErsr'
@@ -47,8 +46,18 @@ _STATIC_HEADER = (
     '"keyType":"publicKey"}'
 )
 
-DATA_DIR = pathlib.Path(os.environ.get("BOK_DATA_DIR", "/tmp"))
-SESS_FILE = DATA_DIR / "bok_sessions.pkl"
+# ── BOK exact browser trace headers (captured from Brave mobile) ──
+_CH_UA = '"Brave";v="159", "Not/A)Brand";v="8", "Chromium";v="159"'
+_CH_UA_PLATFORM = '"Android"'
+_CH_UA_MOBILE = "?1"
+_UA = ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
+       "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36")
+_ACCEPT_ALL = "*/*"
+_ACCEPT_ENC = "gzip, deflate, br, zstd"
+_ACCEPT_LANG = "ar-EG,ar;q=0.5"
+
+_DATA_DIR = pathlib.Path(os.environ.get("BOK_DATA_DIR", "/tmp"))
+_SESS_FILE = _DATA_DIR / "bok_sessions.pkl"
 _LOCK = threading.Lock()
 
 _SESSIONS: dict = {}
@@ -63,7 +72,7 @@ def log(*a):
 
 def _save_state():
     try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _DATA_DIR.mkdir(parents=True, exist_ok=True)
         with _LOCK:
             data = {
                 "keys": {k: {"priv": v["priv"].to_string().hex() if v["priv"] else None,
@@ -71,10 +80,10 @@ def _save_state():
                 "video": {k: base64.b64encode(v).decode("ascii") for k, v in _VIDEO_RAW.items()},
                 "cookies": _COOKIES,
             }
-        tmp = SESS_FILE.with_suffix(".tmp")
+        tmp = _SESS_FILE.with_suffix(".tmp")
         with tmp.open("wb") as f:
             pickle.dump(data, f)
-        tmp.replace(SESS_FILE)
+        tmp.replace(_SESS_FILE)
     except Exception as e:
         log("save_state failed:", e)
 
@@ -82,21 +91,15 @@ def _save_state():
 def _load_state():
     global _COOKIES
     try:
-        if not SESS_FILE.exists():
+        if not _SESS_FILE.exists():
             return
-        with SESS_FILE.open("rb") as f:
+        with _SESS_FILE.open("rb") as f:
             data = pickle.load(f)
         _COOKIES = data.get("cookies", {}) or {}
         for uid, ck in _COOKIES.items():
             s = requests.Session()
             s.verify = False
-            s.headers.update({
-                "User-Agent": ("Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-                               "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"),
-                "Accept": "application/json, text/plain, */*",
-                "Content-Type": "application/json",
-                "Origin": BASE, "Referer": BASE + "/",
-            })
+            s.headers.update(_session_headers())
             for k, v in ck.items():
                 s.cookies.set(k, v)
             _SESSIONS[uid] = s
@@ -127,6 +130,43 @@ def _save_cookies(uid, s):
         log("save_cookies:", e)
 
 
+def _session_headers():
+    return {
+        "User-Agent": _UA,
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json",
+        "Origin": BASE,
+        "Referer": BASE + "/",
+        "sec-ch-ua": _CH_UA,
+        "sec-ch-ua-platform": _CH_UA_PLATFORM,
+        "sec-ch-ua-mobile": _CH_UA_MOBILE,
+        "Sec-GPC": "1",
+        "Accept-Language": _ACCEPT_LANG,
+    }
+
+
+def _bok_liveness_headers(extra: dict | None = None) -> dict:
+    """Exact per-request headers as captured from the BOK browser trace."""
+    h = {
+        "User-Agent": _UA,
+        "sec-ch-ua": _CH_UA,
+        "sec-ch-ua-platform": _CH_UA_PLATFORM,
+        "sec-ch-ua-mobile": _CH_UA_MOBILE,
+        "Accept": _ACCEPT_ALL,
+        "Sec-GPC": "1",
+        "Origin": BASE,
+        "Sec-Fetch-Site": "same-site",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Dest": "empty",
+        "Referer": BASE + "/",
+        "Accept-Encoding": _ACCEPT_ENC,
+        "Accept-Language": _ACCEPT_LANG,
+    }
+    if extra:
+        h.update(extra)
+    return h
+
+
 _load_state()
 
 
@@ -146,19 +186,7 @@ def get_session(uid=None):
         return _SESSIONS[uid]
     s = requests.Session()
     s.verify = False
-    s.headers.update({
-        "User-Agent": (
-            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
-            "(KHTML, like Gecko) Chrome/159.0.0.0 Mobile Safari/537.36"
-        ),
-        "Accept": "application/json, text/plain, */*",
-        "Content-Type": "application/json",
-        "Origin": BASE,
-        "Referer": BASE + "/",
-        "sec-ch-ua": '"Google Chrome";v="159", "Not/A)Brand";v="8", "Chromium";v="159"',
-        "sec-ch-ua-platform": '"Android"',
-        "sec-ch-ua-mobile": "?1",
-    })
+    s.headers.update(_session_headers())
     if uid:
         _SESSIONS[uid] = s
         if uid in _COOKIES:
@@ -663,7 +691,7 @@ function fileToB64(file, maxSide = 1280, q = 0.85){
   });
 }
 
-/* ══════════ 4 — Regula FaceLiveness (PASSIVE) ══════════ */
+/* ══════════ 4 — Regula FaceLiveness (exact BOK trace) ══════════ */
 let _finishFired = false;
 
 function renderStep4(){
@@ -701,6 +729,7 @@ async function mountRegula(){
   S.livenessTx = j.transactionId;
   S.livenessSid = j.sessionId;
   S.livenessTag = j.tag || 'liveness_default';
+  // ✅ serviceUrl = LV_BASE — matching the capture
   const serviceUrl = j.serviceUrl || 'https://onlineaccount.bok-sd.com:20443';
 
   wrap.innerHTML = `
@@ -722,23 +751,12 @@ async function mountRegula(){
     return;
   }
 
+  // minimal — exact widget config matching the BOK trace
   const cfg = {
     serviceUrl: serviceUrl,
     transactionId: S.livenessTx,
     tag: S.livenessTag,
-    locale: 'ar',
-    livenessType: 'passive',
-    scenario: 'Still',
-    noChallenges: true,
-    challenge: [],
-    challenges: [],
-    activeLiveness: false,
-    passiveLiveness: true,
-    enableChallenges: false,
-    showIntro: false, showTips: false, showTutorial: false, showHints: false,
-    skipIntro: true, autoStart: true,
-    retryCount: 2, timeout: 15000, attempts: 1,
-    frameShape: 'oval', frameColor: '#cde5c4', background: '#ffffff'
+    locale: 'ar'
   };
   if (S.livenessSid) cfg.sessionId = S.livenessSid;
 
@@ -768,7 +786,6 @@ async function mountRegula(){
       else if (typeof el.open === 'function') el.open();
     } catch (e) { console.warn('regula init:', e); }
 
-    // DOM observer — يراقب ✅ أخضر
     try {
       const root = el.shadowRoot || el;
       const obs = new MutationObserver(async () => {
@@ -832,7 +849,7 @@ async function handleRegulaFinish(e){
 
     await new Promise(r => setTimeout(r, 2000));
 
-    // face-match مع 5 محاولات
+    // face-match retries
     show('جارٍ Face Match...');
     for (let attempt = 0; attempt < 5; attempt++) {
       const fm = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
@@ -845,7 +862,7 @@ async function handleRegulaFinish(e){
       await new Promise(r => setTimeout(r, 1500));
     }
 
-    // fetch-result مع 5 محاولات
+    // fetch-result retries
     show('جارٍ جلب النتيجة...');
     let fj = null;
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -1213,6 +1230,9 @@ def kyc_passport_b64():
     return json.dumps({"upload": upload_resp, "ocr": process_resp}, ensure_ascii=False, indent=2), 200
 
 
+# ═══════════════════════════════════════════════════════════════════════════
+# EXACT BOK LIVENESS TRACE
+# ═══════════════════════════════════════════════════════════════════════════
 @app.route("/liveness-start", methods=["POST"])
 def liveness_start():
     uid = session.get("user_id")
@@ -1229,17 +1249,14 @@ def liveness_start():
     ]
     body = {
         "type": 1, "tag": "", "tenant": None, "env": None,
-        "livenessType": "passive",
-        "challenge": [],
-        "noChallenges": True,
         "metadata": {
             "platform": "Web", "osVersion": "12.0.0", "sdkVersion": "8.5",
             "hostAppId": BASE, "userID": uid,
-            "deviceModel": "Android/12.0.0 Chrome/159.0.0.0",
-            "hostAppVersion": "Chrome/159.0.0.0",
+            "deviceModel": "Android/12.0.0 Brave/159.0.0.0",
+            "hostAppVersion": "Brave/159.0.0.0",
             "rawCH": {
                 "brands": [
-                    {"brand": "Google Chrome", "version": "159"},
+                    {"brand": "Brave", "version": "159"},
                     {"brand": "Not/A)Brand", "version": "8"},
                     {"brand": "Chromium", "version": "159"},
                 ],
@@ -1247,10 +1264,12 @@ def liveness_start():
             },
             "cameraState": cameras, "serviceUrl": LV_BASE,
             "currentCameraInfo": {"cameraID": front_id},
-            "rawUA": s.headers["User-Agent"], "ramTotalGB": 8,
+            "rawUA": _UA, "ramTotalGB": 8,
         },
     }
-    r = s.post(LV_BASE + "/api/v2/liveness/start", json=body, timeout=30)
+    # exact per-request headers — content-type application/json for start
+    hdrs = _bok_liveness_headers({"Content-Type": "application/json"})
+    r = s.post(LV_BASE + "/api/v2/liveness/start", json=body, headers=hdrs, timeout=30)
     j = r.json()
     tx = j.get("transactionId") or j.get("ResultMessage", {}).get("transactionId")
     pk = j.get("publicKey") or j.get("ResultMessage", {}).get("publicKey")
@@ -1261,6 +1280,7 @@ def liveness_start():
     if pk: session["liveness_pubkey"] = pk
     if pin: session["liveness_pin"] = pin
     _save_cookies(uid, s)
+    log(f"liveness-start status={r.status_code} tx={tx} sid={sid}")
     return jsonify({
         "transactionId": tx, "publicKey": pk, "sessionId": sid,
         "tag": "liveness_default", "serviceUrl": LV_BASE, "raw": j,
@@ -1281,11 +1301,19 @@ def liveness_video():
     _VIDEO_RAW[uid] = raw
     _save_state()
     s = get_session(uid)
-    r = s.post(LV_BASE + "/api/v2/liveness/video",
-               params={"transactionId": tx, "tag": "liveness_default"},
-               data=raw, headers={"Content-Type": None}, timeout=180)
+
+    # exact per-request headers — no Content-Type, body is raw binary
+    hdrs = _bok_liveness_headers()
+    r = s.post(
+        LV_BASE + "/api/v2/liveness/video",
+        params={"transactionId": tx, "tag": "liveness_default"},
+        data=raw,
+        headers=hdrs,
+        timeout=180,
+    )
     _save_cookies(uid, s)
-    return json.dumps({"status": r.status_code, "ok": r.ok}, ensure_ascii=False), (200 if r.ok else 400)
+    log(f"liveness-video status={r.status_code} size={len(raw)} tx={tx}")
+    return json.dumps({"status": r.status_code, "ok": r.ok, "size": len(raw)}, ensure_ascii=False), (200 if r.ok else 400)
 
 
 @app.route("/liveness-result", methods=["POST"])
@@ -1293,68 +1321,87 @@ def liveness_result():
     uid = session.get("user_id"); tx = session.get("liveness_tx")
     if not uid or not tx:
         return "لا توجد جلسة liveness", 400
+
     body = request.get_data() or _VIDEO_RAW.get(uid, b"")
-    s = get_session(uid); _, header = get_client_key(uid)
-    sig = hashlib.sha256(tx.encode() + (body or b"")).hexdigest().upper()
-    r = s.post(LV_BASE + "/api/v2/liveness",
-               params={"sig": sig, "transactionId": tx},
-               data=body or b"",
-               headers={"X-CLIENT-KEY": header, "Content-Type": None},
-               timeout=180)
+    if not body:
+        return json.dumps({"error": "no video body"}), 400
+
+    s = get_session(uid)
+    sk, header = get_client_key(uid)
+    sig = hashlib.sha256(tx.encode() + body).hexdigest().upper()
+
+    hdrs = _bok_liveness_headers({"X-CLIENT-KEY": header})
+    r = s.post(
+        LV_BASE + "/api/v2/liveness",
+        params={"sig": sig, "transactionId": tx},
+        data=body,
+        headers=hdrs,
+        timeout=180,
+    )
     try:
         j = r.json() if r.text else {}
     except Exception:
         j = {"raw": r.text[:400]}
     if isinstance(j, dict):
-        if j.get("sessionId"): session["liveness_sid"] = j["sessionId"]
-        if j.get("tag"): session["liveness_tag"] = j["tag"]
+        sid = j.get("sessionId") or j.get("ResultMessage", {}).get("sessionId")
+        if sid: session["liveness_sid"] = sid
+        tag = j.get("tag") or j.get("ResultMessage", {}).get("tag")
+        if tag: session["liveness_tag"] = tag
+        new_tx = j.get("transactionId") or j.get("ResultMessage", {}).get("transactionId")
+        if new_tx: session["liveness_tx_processed"] = new_tx
+
     _save_cookies(uid, s)
-    log(f"liveness-result status={r.status_code}")
+    log(f"liveness-result status={r.status_code} body_len={len(body)} sig={sig[:16]}…")
     return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
 
 
 @app.route("/face-match", methods=["POST"])
 def face_match():
-    uid = session.get("user_id"); tx = session.get("liveness_tx")
-    if not uid or not tx:
-        return json.dumps({"error": "no session or tx",
-                           "uid": bool(uid), "tx": bool(tx)}, ensure_ascii=False), 400
+    uid = session.get("user_id")
+    if not uid:
+        return json.dumps({"error": "no session"}), 400
 
-    doctype = session.get("scrutinydoctype") or ""
-    if not doctype:
-        if session.get("kyc_method") == "passport":
-            doctype = "SudanPassport"
-        else:
-            doctype = "SudanNationalIdFront"
+    tx = (session.get("liveness_tx_processed")
+          or session.get("liveness_sid")
+          or session.get("liveness_tx"))
+    if not tx:
+        return json.dumps({"error": "no tx for face-match"}), 400
 
+    doctype = session.get("scrutinydoctype") or "SudanPassport"
     s = get_session(uid)
-    req_body = {
-        "UserID": uid,
-        "scrutinydoctype": doctype,
-        "language": "Arabic",
-        "transactionId": tx,
-    }
-    log("face-match req:", json.dumps(req_body, ensure_ascii=False))
-    r = s.post(UA_BASE + "face_match_reg/", json=req_body, timeout=60)
-    try:
-        j = r.json()
-    except Exception:
-        log(f"face-match non-json: {r.status_code} {r.text[:300]}")
-        return json.dumps({"error": "non-json", "status": r.status_code,
-                           "raw": r.text[:400]}, ensure_ascii=False), 400
 
-    log(f"face-match resp: {json.dumps(j, ensure_ascii=False)[:400]}")
+    candidates = [tx]
+    if session.get("liveness_tx") and session["liveness_tx"] != tx:
+        candidates.append(session["liveness_tx"])
 
-    rm = j.get("ResultMessage", {}) or {}
-    result = rm.get("result") or {}
-    if isinstance(result, dict):
-        if "SUDANPASSPORT - fvstatus" in result:
-            session["fvstatus"] = bool(result.get("SUDANPASSPORT - fvstatus"))
-        if "SUDANPASSPORT - fvconfidence" in result:
-            session["fvconfidence"] = result.get("SUDANPASSPORT - fvconfidence")
+    last_j, last_status = None, 400
+    for cand_tx in candidates:
+        req_body = {
+            "UserID": uid,
+            "scrutinydoctype": doctype,
+            "language": "Arabic",
+            "transactionId": cand_tx,
+        }
+        log(f"face-match try tx={cand_tx[:12]}… doctype={doctype}")
+        r = s.post(UA_BASE + "face_match_reg/", json=req_body, timeout=60)
+        try:
+            j = r.json()
+        except Exception:
+            j = {"raw": r.text[:400]}
+        last_j, last_status = j, r.status_code
+        log(f"face-match resp status={r.status_code}: {json.dumps(j, ensure_ascii=False)[:300]}")
 
-    _save_cookies(uid, s)
-    return json.dumps(j, ensure_ascii=False, indent=2), (200 if r.ok else 400)
+        rm = j.get("ResultMessage", {}) or {}
+        if rm.get("status") == "00":
+            result = rm.get("result") or {}
+            if isinstance(result, dict):
+                if "SUDANPASSPORT - fvstatus" in result:
+                    session["fvstatus"] = bool(result["SUDANPASSPORT - fvstatus"])
+                if "SUDANPASSPORT - fvconfidence" in result:
+                    session["fvconfidence"] = result["SUDANPASSPORT - fvconfidence"]
+            _save_cookies(uid, s)
+            return json.dumps(j, ensure_ascii=False, indent=2), 200
+    return json.dumps(last_j, ensure_ascii=False, indent=2), last_status
 
 
 @app.route("/fetch-result", methods=["POST"])
