@@ -2,11 +2,6 @@
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
 Flow: phone -> OTP -> passport -> liveness video -> face_match_reg -> form.
-
-Run:
-    pip install flask requests
-    python app.py
-    open http://localhost:5000
 """
 
 from flask import Flask, Response, request
@@ -17,7 +12,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 UPSTREAM = "https://onlineaccount.bok-sd.com:18443"
 ORIGIN = "https://onlineaccount.bok-sd.com"
-TIMEOUT = 120
+TIMEOUT = 180
 
 UPSTREAM_HEADERS = {
     "User-Agent": (
@@ -39,6 +34,7 @@ UPSTREAM_HEADERS = {
 }
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB
 session = requests.Session()
 session.verify = False
 
@@ -50,8 +46,6 @@ def proxy(path, method="GET", timeout=TIMEOUT):
         raw = request.get_data()
         if raw:
             body = raw
-
-    if method == "POST":
         try:
             session.options(
                 url,
@@ -76,6 +70,7 @@ def proxy(path, method="GET", timeout=TIMEOUT):
         timeout=timeout,
         verify=False,
     )
+    print(f"[proxy] {method} {path} -> HTTP {r.status_code} ({len(r.content)} bytes)")
     return Response(
         r.content,
         status=r.status_code,
@@ -161,7 +156,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     direction: rtl;
     min-height: 100vh;
   }
-
   header {
     background: #fff;
     border-bottom: 2px solid var(--green);
@@ -454,7 +448,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <section class="card" id="panel1">
     <h1>مرحباً بك في خدمة فتح الحسابات الإلكترونية من بنك الخرطوم</h1>
     <p class="lead">اتبع الخطوات الخمس لإكمال إنشاء الحساب.</p>
-
     <div class="field">
       <label>رقم الموبايل *</label>
       <input type="tel" id="phone" placeholder="+249 116 043 965" value="+249 116043965">
@@ -463,14 +456,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <label>البريد الإلكتروني *</label>
       <input type="email" id="email" placeholder="name@example.com" value="bnkk86687@gmail.com">
     </div>
-
     <div id="fatcaQuestions"></div>
-
     <div class="checkbox-row">
       <input type="checkbox" id="agree" checked>
       <label for="agree">أنا موافق <a href="#">شروط وقوانين الخدمة</a> *</label>
     </div>
-
     <div class="btn-row">
       <button class="btn btn-primary" id="next1">التالي</button>
     </div>
@@ -501,7 +491,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <section class="card hidden" id="panel3">
     <h1>تحميل إثبات الشخصية</h1>
     <p class="lead">قم بتحميل صورة واضحة من جواز السفر أو البطاقة الوطنية.</p>
-
     <div class="upload-box" id="uploadBox">
       <svg viewBox="0 0 24 24" fill="none" stroke-width="1.5">
         <path d="M12 16V4m0 0L8 8m4-4l4 4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2"/>
@@ -510,7 +499,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <p class="sub">JPG / PNG — حتى 5 ميجابايت</p>
     </div>
     <input type="file" id="fileInput" accept="image/*" class="hidden">
-
     <div class="btn-row">
       <button class="btn btn-secondary" id="back3">خطوة سابقة</button>
       <button class="btn btn-primary" id="next3" disabled>التالي</button>
@@ -526,19 +514,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <li><span class="check">✓</span> لا توجد زينات: نظارات، قناع، قبعة وما إلى ذلك.</li>
       <li><span class="check">✓</span> الكاميرا على مستوى العينين.</li>
     </ul>
-
     <div class="video-frame" id="videoFrame">
-      <div class="video-placeholder" id="videoPlaceholder">
-        اضغط "لبدء" لفتح الكاميرا
-      </div>
+      <div class="video-placeholder" id="videoPlaceholder">اضغط "لبدء" لفتح الكاميرا</div>
       <video id="selfieVideo" class="hidden" autoplay playsinline muted></video>
     </div>
-
     <div class="btn-row">
       <button class="btn btn-secondary" id="back4">خطوة سابقة</button>
       <button class="btn btn-primary" id="startCamera">لبدء</button>
     </div>
-    <button class="capture-btn hidden" id="captureBtn" title="تسجيل 3 ثوان"></button>
+    <button class="capture-btn hidden" id="captureBtn" title="تسجيل ثانية واحدة"></button>
     <div class="status-msg hidden" id="msg4"></div>
   </section>
 
@@ -574,14 +558,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
 const API_BASE = "/api";
 
 const state = {
-  phone: "",
-  email: "",
-  userId: null,
-  captchaText: null,
-  captchaToken: null,
-  otp: "",
-  docBase64: null,
-  docType: "SudanPassport",
+  phone: "", email: "", userId: null,
+  captchaText: null, captchaToken: null,
+  otp: "", docBase64: null, docType: "SudanPassport",
   videoBase64: null,
 };
 
@@ -652,9 +631,7 @@ function decodeCaptcha(tok) {
     const pad = "=".repeat((4 - p.length % 4) % 4);
     const json = JSON.parse(atob(p.replace(/-/g, "+").replace(/_/g, "/") + pad));
     return json.captcha_text || null;
-  } catch (e) {
-    return null;
-  }
+  } catch (e) { return null; }
 }
 
 async function apiFetch(path, opts = {}) {
@@ -669,60 +646,42 @@ async function apiFetch(path, opts = {}) {
 document.getElementById("next1").addEventListener("click", async () => {
   const btn = document.getElementById("next1");
   hideMsg("msg1");
-
   const phone = document.getElementById("phone").value.trim().replace(/[\s\-+]/g, "");
   const email = document.getElementById("email").value.trim();
-
   if (!phone || !email || !email.includes("@")) {
-    showMsg("msg1", "أكمل رقم الهاتف والبريد الإلكتروني.", false);
-    return;
+    showMsg("msg1", "أكمل رقم الهاتف والبريد الإلكتروني.", false); return;
   }
   if (!document.getElementById("agree").checked) {
-    showMsg("msg1", "يجب الموافقة على شروط الخدمة.", false);
-    return;
+    showMsg("msg1", "يجب الموافقة على شروط الخدمة.", false); return;
   }
-
-  state.phone = phone;
-  state.email = email;
-
+  state.phone = phone; state.email = email;
   busy(btn, true);
   try {
     const cap = await apiFetch("/generate_captcha_img/", {
-      method: "GET",
-      headers: { "Accept": "application/json, text/plain, */*" }
+      method: "GET", headers: { "Accept": "application/json, text/plain, */*" }
     });
     const rm = cap.data?.ResultMessage || {};
     const token = rm.captcha_token || rm.token;
     if (!token) throw new Error("لم يرجع السيرفر توكن الكابتشا");
     const captchaText = decodeCaptcha(token);
     if (!captchaText) throw new Error("تعذر فك توكن الكابتشا");
-
-    state.captchaToken = token;
-    state.captchaText = captchaText;
+    state.captchaToken = token; state.captchaText = captchaText;
 
     const sub = await apiFetch("/new-user-details/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        MobileNumber: phone,
-        email: email,
-        captcha: captchaText,
-        language: "Arabic",
-        token: token
+        MobileNumber: phone, email: email,
+        captcha: captchaText, language: "Arabic", token: token
       })
     });
-
     const srm = sub.data?.ResultMessage || {};
     const userId = srm.UserId || srm.userID || srm.UserID || srm.userId;
     if (!userId) throw new Error(srm.message || "لم يرجع UserId من السيرفر");
-
     state.userId = userId;
     goTo(2);
   } catch (err) {
     showMsg("msg1", "فشل الإرسال: " + err.message, false);
-  } finally {
-    busy(btn, false);
-  }
+  } finally { busy(btn, false); }
 });
 
 const otpInputs = [...document.querySelectorAll("#otpBoxes input")];
@@ -741,32 +700,23 @@ document.getElementById("next2").addEventListener("click", async () => {
   hideMsg("msg2");
   const code = otpInputs.map(x => x.value).join("");
   if (code.length !== 6) {
-    showMsg("msg2", "أدخل الرمز المكون من 6 أرقام.", false);
-    return;
+    showMsg("msg2", "أدخل الرمز المكون من 6 أرقام.", false); return;
   }
   busy(btn, true);
   try {
     const res = await apiFetch("/ValidateOTP/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        MailToAddress: state.email,
-        OTPNumber: code,
-        SMSToAddress: state.phone,
-        UserID: state.userId,
-        language: "Arabic"
+        MailToAddress: state.email, OTPNumber: code,
+        SMSToAddress: state.phone, UserID: state.userId, language: "Arabic"
       })
     });
     const rm = res.data?.ResultMessage || {};
-    if (rm.status !== "00") {
-      throw new Error(rm.message || "رمز التحقق غير صحيح");
-    }
+    if (rm.status !== "00") throw new Error(rm.message || "رمز التحقق غير صحيح");
     goTo(3);
   } catch (err) {
     showMsg("msg2", "فشل التحقق: " + err.message, false);
-  } finally {
-    busy(btn, false);
-  }
+  } finally { busy(btn, false); }
 });
 document.getElementById("back2").addEventListener("click", () => goTo(1));
 
@@ -787,8 +737,7 @@ fileInput.addEventListener("change", () => {
   const f = fileInput.files[0];
   if (!f) return;
   if (f.size > 5 * 1024 * 1024) {
-    showMsg("msg3", "حجم الملف أكبر من 5 ميجابايت.", false);
-    return;
+    showMsg("msg3", "حجم الملف أكبر من 5 ميجابايت.", false); return;
   }
   const reader = new FileReader();
   reader.onload = () => {
@@ -805,34 +754,27 @@ document.getElementById("next3").addEventListener("click", async () => {
   const btn = document.getElementById("next3");
   hideMsg("msg3");
   if (!state.docBase64) {
-    showMsg("msg3", "اختر صورة أولاً.", false);
-    return;
+    showMsg("msg3", "اختر صورة أولاً.", false); return;
   }
   busy(btn, true);
   try {
     const res = await apiFetch("/upload-multiple/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        UserID: state.userId,
-        language: "Arabic",
+        UserID: state.userId, language: "Arabic",
         data: { [state.docType]: state.docBase64 }
       })
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
-
     const rm = res.data?.ResultMessage || {};
     if (rm.status !== "00") {
       showMsg("msg3", (rm.message || "المستند مرفوض") + " — العودة للخطوة الأولى", false);
-      setTimeout(() => goTo(1), 2000);
-      return;
+      setTimeout(() => goTo(1), 2000); return;
     }
     goTo(4);
   } catch (err) {
     showMsg("msg3", "فشل الرفع: " + err.message, false);
-  } finally {
-    busy(btn, false);
-  }
+  } finally { busy(btn, false); }
 });
 document.getElementById("back3").addEventListener("click", () => goTo(2));
 
@@ -871,7 +813,7 @@ function blobToBase64(blob) {
 }
 
 async function sendLiveness(base64Video) {
-  showMsg("msg4", "جاري إرسال الفيديو للسيرفر (فحص الحيوية)...", true, true);
+  showMsg("msg4", `جاري إرسال الفيديو (${base64Video.length} حرف)...`, true, true);
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
   const res = await apiFetch("/liveness-check/", {
     method: "POST",
@@ -910,7 +852,7 @@ captureBtn.addEventListener("click", async () => {
     const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
       ? "video/webm;codecs=vp9"
       : (MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "video/mp4");
-    recorder = new MediaRecorder(stream, { mimeType: mime });
+    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 400000 });
     chunks = [];
     recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
     recorder.onstop = async () => {
@@ -925,7 +867,6 @@ captureBtn.addEventListener("click", async () => {
       state.videoBase64 = b64;
 
       try {
-        // 1) liveness-check
         const lv = await sendLiveness(b64);
         const rawLv = JSON.stringify(lv.data, null, 2);
         showMsg("msg4", `liveness raw (HTTP ${lv.status}): ${rawLv.slice(0, 900)}`, true, true);
@@ -939,7 +880,6 @@ captureBtn.addEventListener("click", async () => {
           rm.message ?? rm.Message ?? rm.details ?? rm.resultMessage ?? d.message ?? "";
 
         const okStatus = ["00", "0", "success", "true"].includes(String(status).toLowerCase());
-
         if (!okStatus) {
           setTimeout(() => {
             showMsg("msg4", `رفض فحص الحيوية — raw أعلاه. status=${status} message=${message}`, false);
@@ -947,7 +887,6 @@ captureBtn.addEventListener("click", async () => {
           return;
         }
 
-        // 2) face_match_reg
         const fm = await sendFaceMatchReg();
         const rawFm = JSON.stringify(fm.data, null, 2);
         showMsg("msg4", `face_match_reg raw (HTTP ${fm.status}): ${rawFm.slice(0, 900)}`, true, true);
@@ -975,7 +914,7 @@ captureBtn.addEventListener("click", async () => {
     };
 
     recorder.start();
-    setTimeout(() => { if (recorder && recorder.state !== "inactive") recorder.stop(); }, 3000);
+    setTimeout(() => { if (recorder && recorder.state !== "inactive") recorder.stop(); }, 1000);
 
   } catch (err) {
     showMsg("msg4", "تعذر بدء التسجيل: " + err.message, false);
@@ -996,29 +935,21 @@ document.getElementById("submit5").addEventListener("click", async () => {
   const addr = document.getElementById("address").value.trim();
   const job = document.getElementById("job").value.trim();
   if (!name || !addr || !job) {
-    showMsg("msg5", "أكمل جميع الحقول المطلوبة.", false);
-    return;
+    showMsg("msg5", "أكمل جميع الحقول المطلوبة.", false); return;
   }
   busy(btn, true);
   try {
     await apiFetch("/submit-form/", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        userId: state.userId,
-        phone: state.phone,
-        email: state.email,
-        fullName: name,
-        address: addr,
-        job: job
+        userId: state.userId, phone: state.phone, email: state.email,
+        fullName: name, address: addr, job: job
       })
     });
     showMsg("msg5", "تم إرسال طلبك بنجاح. سنتواصل معك قريباً.", true);
   } catch (err) {
     showMsg("msg5", "فشل الإرسال: " + err.message, false);
-  } finally {
-    busy(btn, false);
-  }
+  } finally { busy(btn, false); }
 });
 document.getElementById("back5").addEventListener("click", () => goTo(4));
 
