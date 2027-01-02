@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding — exact BOK trace (Chrome, Arabic doctype, UUID tag)
+# app.py — Bank of Khartoum onboarding — exact BOK trace, no head-move challenges
 # lang: Python, file: app.py, target: Python 3.10+
 # build: pip install -r requirements.txt && gunicorn app:app
 from __future__ import annotations
@@ -147,7 +147,6 @@ def _session_headers():
 
 
 def _json_headers(extra: dict | None = None) -> dict:
-    """For JSON endpoints like face_match_reg / fetch-result."""
     h = {
         "User-Agent": _UA,
         "Accept": _ACCEPT_JSON,
@@ -169,7 +168,7 @@ def _json_headers(extra: dict | None = None) -> dict:
 
 
 def _liveness_headers(extra: dict | None = None) -> dict:
-    """For liveness endpoints — Accept: */*, no Content-Type unless added."""
+    """Exact captured trace for /api/v2/liveness/* — no Content-Type on binary bodies."""
     h = {
         "User-Agent": _UA,
         "Accept": "*/*",
@@ -713,7 +712,7 @@ function fileToB64(file, maxSide = 1280, q = 0.85){
   });
 }
 
-/* ══════════ 4 — Regula FaceLiveness (exact BOK trace) ══════════ */
+/* ══════════ 4 — Regula FaceLiveness — default passive (no moves) ══════════ */
 let _finishFired = false;
 
 function renderStep4(){
@@ -750,7 +749,7 @@ async function mountRegula(){
 
   S.livenessTx = j.transactionId;
   S.livenessSid = j.sessionId;
-  S.livenessTag = j.tag || 'liveness_default';
+  S.livenessTag = j.tag || '';
   const serviceUrl = j.serviceUrl || 'https://onlineaccount.bok-sd.com:20443';
 
   wrap.innerHTML = `
@@ -772,6 +771,7 @@ async function mountRegula(){
     return;
   }
 
+  // ✅ minimal — no challenge, no livenessType — BOK server decides (default = passive)
   const cfg = {
     serviceUrl: serviceUrl,
     transactionId: S.livenessTx,
@@ -869,7 +869,6 @@ async function handleRegulaFinish(e){
 
     await new Promise(r => setTimeout(r, 2000));
 
-    // face-match retries — BOK uses Arabic "جواز سفر"
     show('جارٍ Face Match...');
     for (let attempt = 0; attempt < 5; attempt++) {
       const fm = await fetch('/face-match', {method:'POST', credentials:'same-origin'});
@@ -882,7 +881,6 @@ async function handleRegulaFinish(e){
       await new Promise(r => setTimeout(r, 1500));
     }
 
-    // fetch-result retries
     show('جارٍ جلب النتيجة...');
     let fj = null;
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -1093,9 +1091,6 @@ render();
 </html>"""
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# routes
-# ═══════════════════════════════════════════════════════════════════════
 @app.route("/")
 @app.route("/ui")
 def index():
@@ -1197,7 +1192,6 @@ def kyc_passport_b64():
         return "لا توجد صورة", 400
     b64 = compress_image_b64(b64, 1280, 85)
     session["kyc_method"] = "passport"
-    # ✅ Arabic doctype (كما في الطلب المُلتقط لـ face_match_reg)
     session["scrutinydoctype"] = "جواز سفر"
     s = get_session(uid)
 
@@ -1256,9 +1250,6 @@ def kyc_passport_b64():
     return json.dumps({"upload": upload_resp, "ocr": process_resp}, ensure_ascii=False, indent=2), 200
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# Liveness + face match — exact BOK trace
-# ═══════════════════════════════════════════════════════════════════════
 @app.route("/liveness-start", methods=["POST"])
 def liveness_start():
     uid = session.get("user_id")
@@ -1276,6 +1267,7 @@ def liveness_start():
     tag = session.get("liveness_tag") or str(uuid.uuid4())
     session["liveness_tag"] = tag
 
+    # ✅ EXACT captured body — NO livenessType / challenge / noChallenges
     body = {
         "type": 1,
         "tag": tag,
@@ -1338,8 +1330,7 @@ def liveness_video():
     _VIDEO_RAW[uid] = raw
     _save_state()
     s = get_session(uid)
-    # exact: no Content-Type, Accept: */*, Accept-Encoding: gzip, deflate, br, zstd
-    hdrs = _liveness_headers()
+    hdrs = _liveness_headers()  # no Content-Type
     r = s.post(
         LV_BASE + "/api/v2/liveness/video",
         params={"transactionId": tx, "tag": "liveness_default"},
@@ -1363,7 +1354,6 @@ def liveness_result():
     sk, header = get_client_key(uid)
     sig = hashlib.sha256(tx.encode() + body).hexdigest().upper()
 
-    # exact captured: X-CLIENT-KEY header, no Content-Type, Accept: */*
     hdrs = _liveness_headers({"X-CLIENT-KEY": header})
     r = s.post(
         LV_BASE + "/api/v2/liveness",
@@ -1399,7 +1389,6 @@ def face_match():
     doctype = session.get("scrutinydoctype") or "جواز سفر"
 
     s = get_session(uid)
-    # exact body from captured BOK trace
     req_body = {
         "UserID": uid,
         "scrutinydoctype": doctype,
@@ -1438,7 +1427,6 @@ def fetch_result():
     if not uid:
         return json.dumps({"error": "no session"}), 400
     s = get_session(uid)
-    # exact body from captured: {"UserID":"...","language":"Arabic"}
     r = s.post(UA_BASE + "fetch-result/",
                json={"UserID": uid, "language": "Arabic"},
                headers=_json_headers(), timeout=30)
