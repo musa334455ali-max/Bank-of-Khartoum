@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
-Flow: phone -> OTP -> passport -> liveness video -> face_match_reg -> form.
+Every endpoint and payload matches CV.txt exactly.
 """
 
 from flask import Flask, Response, request
@@ -34,7 +34,8 @@ UPSTREAM_HEADERS = {
 }
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # 100 MB
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
+app.url_map.strict_slashes = False
 session = requests.Session()
 session.verify = False
 
@@ -63,17 +64,12 @@ def proxy(path, method="GET", timeout=TIMEOUT):
             pass
 
     r = session.request(
-        method,
-        url,
-        data=body,
-        headers=UPSTREAM_HEADERS,
-        timeout=timeout,
-        verify=False,
+        method, url, data=body, headers=UPSTREAM_HEADERS,
+        timeout=timeout, verify=False,
     )
     print(f"[proxy] {method} {path} -> HTTP {r.status_code} ({len(r.content)} bytes)")
     return Response(
-        r.content,
-        status=r.status_code,
+        r.content, status=r.status_code,
         content_type=r.headers.get("Content-Type", "application/json"),
     )
 
@@ -98,14 +94,19 @@ def api_upload():
     return proxy("/upload-multiple/", "POST")
 
 
+@app.route("/api/process_files_reg/", methods=["POST"])
+def api_process_files_reg():
+    return proxy("/process_files_reg/", "POST")
+
+
+@app.route("/api/fetch-result/", methods=["POST"])
+def api_fetch_result():
+    return proxy("/fetch-result/", "POST")
+
+
 @app.route("/api/liveness-check/", methods=["POST"])
 def api_liveness():
     return proxy("/liveness-check/", "POST")
-
-
-@app.route("/api/face_match_reg/", methods=["POST"])
-def api_face_match_reg():
-    return proxy("/face_match_reg/", "POST")
 
 
 @app.route("/api/face-match/", methods=["POST"])
@@ -113,7 +114,12 @@ def api_face_match():
     return proxy("/face-match/", "POST")
 
 
-@app.route("/api/acct-create-form", methods=["POST"])
+@app.route("/api/face_match_reg/", methods=["POST"])
+def api_face_match_reg():
+    return proxy("/face_match_reg/", "POST")
+
+
+@app.route("/api/acct-create-form/", methods=["POST"])
 def api_acct_create_form():
     return proxy("/acct-create-form", "POST")
 
@@ -122,11 +128,7 @@ def api_acct_create_form():
 def api_submit_form():
     data = request.get_json(silent=True) or {}
     return {
-        "ResultMessage": {
-            "status": "00",
-            "message": "Form received",
-            "received": data,
-        }
+        "ResultMessage": {"status": "00", "message": "Form received", "received": data}
     }
 
 
@@ -138,35 +140,21 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <title>بنك الخرطوم — فتح الحساب الإلكتروني</title>
 <style>
   :root {
-    --gold: #b8973c;
-    --gold-dark: #9c7d2c;
-    --green: #3d8b3d;
-    --bg: #f7f8fa;
-    --card: #ffffff;
-    --text: #1f2328;
-    --muted: #6b7280;
-    --border: #e5e7eb;
-    --radius: 12px;
+    --gold: #b8973c; --gold-dark: #9c7d2c; --green: #3d8b3d;
+    --bg: #f7f8fa; --card: #ffffff; --text: #1f2328;
+    --muted: #6b7280; --border: #e5e7eb; --radius: 12px;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     font-family: "Segoe UI", Tahoma, sans-serif;
-    background: var(--bg);
-    color: var(--text);
-    direction: rtl;
-    min-height: 100vh;
+    background: var(--bg); color: var(--text); direction: rtl; min-height: 100vh;
   }
   header {
-    background: #fff;
-    border-bottom: 2px solid var(--green);
-    padding: 14px 20px;
-    display: flex;
-    align-items: center;
-    gap: 12px;
+    background: #fff; border-bottom: 2px solid var(--green);
+    padding: 14px 20px; display: flex; align-items: center; gap: 12px;
   }
   .logo {
-    width: 38px; height: 38px;
-    border-radius: 50%;
+    width: 38px; height: 38px; border-radius: 50%;
     background: radial-gradient(circle at 30% 30%, #5ab05a, #2d6e2d);
     flex-shrink: 0;
   }
@@ -174,121 +162,61 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .brand strong { font-size: 15px; color: #1a3c1a; }
   .brand span { display: block; font-size: 11px; color: var(--muted); }
 
-  .progress {
-    background: #fff;
-    padding: 18px 20px;
-    border-bottom: 1px solid var(--border);
-  }
-  .progress-track {
-    height: 4px;
-    background: #e5e7eb;
-    border-radius: 2px;
-    overflow: hidden;
-    margin-bottom: 18px;
-  }
-  .progress-fill {
-    height: 100%;
-    background: var(--green);
-    width: 20%;
-    transition: width .35s ease;
-  }
+  .progress { background: #fff; padding: 18px 20px; border-bottom: 1px solid var(--border); }
+  .progress-track { height: 4px; background: #e5e7eb; border-radius: 2px; overflow: hidden; margin-bottom: 18px; }
+  .progress-fill { height: 100%; background: var(--green); width: 20%; transition: width .35s ease; }
   .steps { display: flex; flex-direction: column; gap: 14px; }
-  .step {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    opacity: .45;
-    transition: opacity .25s;
-  }
+  .step { display: flex; align-items: flex-start; gap: 12px; opacity: .45; transition: opacity .25s; }
   .step.active { opacity: 1; }
   .step.done { opacity: .85; }
   .step-dot {
-    width: 26px; height: 26px;
-    border-radius: 50%;
-    border: 2px solid #cbd5e1;
-    display: grid; place-items: center;
-    font-size: 12px; font-weight: 700;
-    color: #94a3b8;
-    flex-shrink: 0;
-    background: #fff;
+    width: 26px; height: 26px; border-radius: 50%;
+    border: 2px solid #cbd5e1; display: grid; place-items: center;
+    font-size: 12px; font-weight: 700; color: #94a3b8; flex-shrink: 0; background: #fff;
   }
   .step.active .step-dot { border-color: var(--gold); color: var(--gold); }
-  .step.done .step-dot {
-    background: var(--gold); border-color: var(--gold); color: #fff;
-  }
+  .step.done .step-dot { background: var(--gold); border-color: var(--gold); color: #fff; }
   .step-info { line-height: 1.3; }
   .step-title { font-size: 13px; font-weight: 600; }
   .step-sub { font-size: 11px; color: var(--muted); }
 
-  main {
-    max-width: 520px;
-    margin: 0 auto;
-    padding: 20px 16px 60px;
-  }
+  main { max-width: 520px; margin: 0 auto; padding: 20px 16px 60px; }
   .card {
-    background: var(--card);
-    border-radius: var(--radius);
-    padding: 24px 20px;
-    box-shadow: 0 1px 3px rgba(0,0,0,.06);
+    background: var(--card); border-radius: var(--radius);
+    padding: 24px 20px; box-shadow: 0 1px 3px rgba(0,0,0,.06);
     border: 1px solid var(--border);
   }
   h1 { font-size: 20px; margin-bottom: 6px; }
   .lead { color: var(--muted); font-size: 13px; margin-bottom: 20px; }
 
   .field { margin-bottom: 16px; }
-  .field label {
-    display: block; font-size: 13px; margin-bottom: 6px;
-    color: #374151;
-  }
+  .field label { display: block; font-size: 13px; margin-bottom: 6px; color: #374151; }
   .field input[type="text"],
   .field input[type="email"],
   .field input[type="tel"] {
-    width: 100%;
-    padding: 12px 14px;
-    border: 1px solid #d1d5db;
-    border-radius: 8px;
-    font-size: 15px;
-    background: #f9fafb;
-    direction: ltr;
-    text-align: right;
+    width: 100%; padding: 12px 14px; border: 1px solid #d1d5db;
+    border-radius: 8px; font-size: 15px; background: #f9fafb;
+    direction: ltr; text-align: right;
   }
-  .field input:focus {
-    outline: none;
-    border-color: var(--gold);
-    background: #fff;
-  }
+  .field input:focus { outline: none; border-color: var(--gold); background: #fff; }
 
   .radio-row {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 10px 0;
-    border-bottom: 1px solid #f1f5f9;
-    font-size: 13px;
-    gap: 10px;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; gap: 10px;
   }
   .radio-row:last-child { border-bottom: none; }
   .radio-group { display: flex; gap: 16px; flex-shrink: 0; }
   .radio-opt { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .radio-opt input { accent-color: var(--gold); width: 16px; height: 16px; }
 
-  .checkbox-row {
-    display: flex; align-items: center; gap: 8px;
-    margin: 16px 0; font-size: 13px;
-  }
+  .checkbox-row { display: flex; align-items: center; gap: 8px; margin: 16px 0; font-size: 13px; }
   .checkbox-row input { accent-color: var(--green); width: 18px; height: 18px; }
   .checkbox-row a { color: var(--gold); text-decoration: none; }
 
   .btn-row { display: flex; gap: 10px; margin-top: 20px; }
   .btn {
-    flex: 1;
-    padding: 13px;
-    border-radius: 8px;
-    border: none;
-    font-size: 14px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background .2s;
+    flex: 1; padding: 13px; border-radius: 8px; border: none;
+    font-size: 14px; font-weight: 600; cursor: pointer; transition: background .2s;
   }
   .btn-primary { background: var(--gold); color: #fff; }
   .btn-primary:hover { background: var(--gold-dark); }
@@ -298,94 +226,66 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   .otp-boxes { display: flex; gap: 8px; direction: ltr; justify-content: center; margin: 20px 0; }
   .otp-boxes input {
-    width: 44px; height: 52px;
-    text-align: center; font-size: 20px; font-weight: 700;
-    border: 1px solid #d1d5db;
-    border-radius: 8px;
-    background: #f9fafb;
+    width: 44px; height: 52px; text-align: center;
+    font-size: 20px; font-weight: 700; border: 1px solid #d1d5db;
+    border-radius: 8px; background: #f9fafb;
   }
   .otp-boxes input:focus { outline: none; border-color: var(--gold); background: #fff; }
   .otp-timer { text-align: center; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
 
   .upload-box {
-    border: 2px dashed #cbd5e1;
-    border-radius: var(--radius);
-    padding: 32px 16px;
-    text-align: center;
-    color: var(--muted);
-    cursor: pointer;
-    transition: border-color .2s, background .2s;
+    border: 2px dashed #cbd5e1; border-radius: var(--radius);
+    padding: 32px 16px; text-align: center; color: var(--muted);
+    cursor: pointer; transition: border-color .2s, background .2s;
   }
   .upload-box:hover { border-color: var(--gold); background: #fdfbf5; }
-  .upload-box.has-file { border-style: solid; border-color: var(--green); background: #f0f9f0; color: #2d6e2d; }
+  .upload-box.has-file {
+    border-style: solid; border-color: var(--green);
+    background: #f0f9f0; color: #2d6e2d;
+  }
   .upload-box svg { width: 36px; height: 36px; margin-bottom: 10px; stroke: currentColor; }
   .upload-box p { font-size: 13px; }
   .upload-box .sub { font-size: 11px; margin-top: 4px; }
 
   .selfie-list { list-style: none; margin: 16px 0; }
-  .selfie-list li {
-    display: flex; align-items: center; gap: 10px;
-    padding: 8px 0; font-size: 13px;
-  }
+  .selfie-list li { display: flex; align-items: center; gap: 10px; padding: 8px 0; font-size: 13px; }
   .selfie-list .check {
-    width: 20px; height: 20px;
-    border-radius: 50%;
-    background: var(--green);
-    color: #fff;
-    display: grid; place-items: center;
-    font-size: 12px;
-    flex-shrink: 0;
+    width: 20px; height: 20px; border-radius: 50%;
+    background: var(--green); color: #fff;
+    display: grid; place-items: center; font-size: 12px; flex-shrink: 0;
   }
   .video-frame {
-    background: #111;
-    border-radius: var(--radius);
-    aspect-ratio: 4/5;
-    display: grid; place-items: center;
-    overflow: hidden;
-    position: relative;
+    background: #111; border-radius: var(--radius);
+    aspect-ratio: 4/5; display: grid; place-items: center;
+    overflow: hidden; position: relative;
   }
   .video-frame video { width: 100%; height: 100%; object-fit: cover; }
-  .video-placeholder {
-    color: #666; font-size: 13px; text-align: center; padding: 20px;
-  }
+  .video-placeholder { color: #666; font-size: 13px; text-align: center; padding: 20px; }
   .capture-btn {
-    display: block; margin: 16px auto 0;
-    width: 64px; height: 64px;
-    border-radius: 50%;
-    border: 4px solid #fff;
-    background: #e53935;
-    cursor: pointer;
-    box-shadow: 0 2px 8px rgba(0,0,0,.25);
+    display: block; margin: 16px auto 0; width: 64px; height: 64px;
+    border-radius: 50%; border: 4px solid #fff; background: #e53935;
+    cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25);
   }
   .capture-btn:active { transform: scale(.95); }
 
   footer {
-    background: var(--gold);
-    color: #fff;
-    padding: 14px 20px;
-    text-align: center;
-    font-size: 12px;
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
+    background: var(--gold); color: #fff; padding: 14px 20px;
+    text-align: center; font-size: 12px;
+    display: flex; justify-content: space-between; gap: 12px;
   }
 
   .hidden { display: none !important; }
   .status-msg {
     padding: 12px; border-radius: 8px; font-size: 13px;
-    margin-top: 12px;
-    white-space: pre-wrap;
-    word-break: break-all;
+    margin-top: 12px; white-space: pre-wrap; word-break: break-all;
   }
   .status-ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
   .status-err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
   .status-info { background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; }
   .spinner {
     display: inline-block; width: 14px; height: 14px;
-    border: 2px solid rgba(255,255,255,.4);
-    border-top-color: #fff;
-    border-radius: 50%;
-    animation: spin .7s linear infinite;
+    border: 2px solid rgba(255,255,255,.4); border-top-color: #fff;
+    border-radius: 50%; animation: spin .7s linear infinite;
     vertical-align: middle; margin-inline-end: 6px;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -395,52 +295,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
 <header>
   <div class="logo"></div>
-  <div class="brand">
-    <strong>بنك الخرطوم</strong>
-    <span>Bank of Khartoum</span>
-  </div>
+  <div class="brand"><strong>بنك الخرطوم</strong><span>Bank of Khartoum</span></div>
 </header>
 
 <div class="progress">
-  <div class="progress-track">
-    <div class="progress-fill" id="progressFill"></div>
-  </div>
+  <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
   <div class="steps" id="stepsList">
-    <div class="step active" data-step="1">
-      <div class="step-dot">✓</div>
-      <div class="step-info">
-        <div class="step-title">تفاصيل أساسية</div>
-        <div class="step-sub">أدخل كافة التفاصيل الخاصة بك</div>
-      </div>
-    </div>
-    <div class="step" data-step="2">
-      <div class="step-dot">2</div>
-      <div class="step-info">
-        <div class="step-title">OTP</div>
-        <div class="step-sub">التحقق من الهاتف/البريد الإلكتروني</div>
-      </div>
-    </div>
-    <div class="step" data-step="3">
-      <div class="step-dot">3</div>
-      <div class="step-info">
-        <div class="step-title">تحميل إثبات الشخصية</div>
-        <div class="step-sub">إثباتات الشخصية</div>
-      </div>
-    </div>
-    <div class="step" data-step="4">
-      <div class="step-dot">4</div>
-      <div class="step-info">
-        <div class="step-title">فيديو مباشر</div>
-        <div class="step-sub">التحقق من الوجه</div>
-      </div>
-    </div>
-    <div class="step" data-step="5">
-      <div class="step-dot">5</div>
-      <div class="step-info">
-        <div class="step-title">استمارة البنك</div>
-        <div class="step-sub">إملاء بيانات الاستمارة المطلوبة</div>
-      </div>
-    </div>
+    <div class="step active" data-step="1"><div class="step-dot">✓</div><div class="step-info"><div class="step-title">تفاصيل أساسية</div><div class="step-sub">أدخل كافة التفاصيل الخاصة بك</div></div></div>
+    <div class="step" data-step="2"><div class="step-dot">2</div><div class="step-info"><div class="step-title">OTP</div><div class="step-sub">التحقق من الهاتف/البريد الإلكتروني</div></div></div>
+    <div class="step" data-step="3"><div class="step-dot">3</div><div class="step-info"><div class="step-title">تحميل إثبات الشخصية</div><div class="step-sub">إثباتات الشخصية</div></div></div>
+    <div class="step" data-step="4"><div class="step-dot">4</div><div class="step-info"><div class="step-title">فيديو مباشر</div><div class="step-sub">التحقق من الوجه</div></div></div>
+    <div class="step" data-step="5"><div class="step-dot">5</div><div class="step-info"><div class="step-title">استمارة البنك</div><div class="step-sub">إملاء بيانات الاستمارة المطلوبة</div></div></div>
   </div>
 </div>
 
@@ -461,9 +326,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <input type="checkbox" id="agree" checked>
       <label for="agree">أنا موافق <a href="#">شروط وقوانين الخدمة</a> *</label>
     </div>
-    <div class="btn-row">
-      <button class="btn btn-primary" id="next1">التالي</button>
-    </div>
+    <div class="btn-row"><button class="btn btn-primary" id="next1">التالي</button></div>
     <div class="status-msg hidden" id="msg1"></div>
   </section>
 
@@ -478,9 +341,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <input type="text" maxlength="1" inputmode="numeric">
       <input type="text" maxlength="1" inputmode="numeric">
     </div>
-    <div class="otp-timer">
-      إعادة إرسال الرمز السري (OTP) <span id="timer">59:59</span> متبقية
-    </div>
+    <div class="otp-timer">إعادة إرسال الرمز السري (OTP) <span id="timer">59:59</span> متبقية</div>
     <div class="btn-row">
       <button class="btn btn-secondary" id="back2">خطوة سابقة</button>
       <button class="btn btn-primary" id="next2" disabled>التالي</button>
@@ -529,18 +390,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <section class="card hidden" id="panel5">
     <h1>استمارة البنك</h1>
     <p class="lead">أكمل البيانات المطلوبة لإنشاء الحساب.</p>
-    <div class="field">
-      <label>الاسم الكامل *</label>
-      <input type="text" id="fullName" placeholder="الاسم كما في الهوية">
-    </div>
-    <div class="field">
-      <label>العنوان *</label>
-      <input type="text" id="address" placeholder="المدينة، الحي">
-    </div>
-    <div class="field">
-      <label>المسمى الوظيفي *</label>
-      <input type="text" id="job" placeholder="موظف / طالب / ...">
-    </div>
+    <div class="field"><label>الاسم الكامل *</label><input type="text" id="fullName" placeholder="الاسم كما في الهوية"></div>
+    <div class="field"><label>العنوان *</label><input type="text" id="address" placeholder="المدينة، الحي"></div>
+    <div class="field"><label>المسمى الوظيفي *</label><input type="text" id="job" placeholder="موظف / طالب / ..."></div>
     <div class="btn-row">
       <button class="btn btn-secondary" id="back5">خطوة سابقة</button>
       <button class="btn btn-primary" id="submit5">إرسال الطلب</button>
@@ -561,7 +413,7 @@ const state = {
   phone: "", email: "", userId: null,
   captchaText: null, captchaToken: null,
   otp: "", docBase64: null, docType: "SudanPassport",
-  videoBase64: null,
+  videoBase64: null, transactionId: null,
 };
 
 const fatca = [
@@ -753,11 +605,10 @@ fileInput.addEventListener("change", () => {
 document.getElementById("next3").addEventListener("click", async () => {
   const btn = document.getElementById("next3");
   hideMsg("msg3");
-  if (!state.docBase64) {
-    showMsg("msg3", "اختر صورة أولاً.", false); return;
-  }
+  if (!state.docBase64) { showMsg("msg3", "اختر صورة أولاً.", false); return; }
   busy(btn, true);
   try {
+    // 1) upload-multiple
     const res = await apiFetch("/upload-multiple/", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -771,7 +622,34 @@ document.getElementById("next3").addEventListener("click", async () => {
       showMsg("msg3", (rm.message || "المستند مرفوض") + " — العودة للخطوة الأولى", false);
       setTimeout(() => goTo(1), 2000); return;
     }
-    goTo(4);
+
+    // 2) process_files_reg
+    showMsg("msg3", "جاري معالجة المستند (process_files_reg)...", true, true);
+    const proc = await apiFetch("/process_files_reg/", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        UserID: state.userId,
+        Doctype: [state.docType],
+        language: "Arabic"
+      })
+    });
+    const prm = proc.data?.ResultMessage || proc.data || {};
+    showMsg("msg3", `process_files_reg (HTTP ${proc.status}): ${JSON.stringify(prm).slice(0, 500)}`, true, true);
+
+    // 3) fetch-result
+    setTimeout(async () => {
+      try {
+        const fr = await apiFetch("/fetch-result/", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ UserID: state.userId, language: "Arabic" })
+        });
+        const frm = fr.data?.ResultMessage || fr.data || {};
+        showMsg("msg3", `fetch-result (HTTP ${fr.status}): ${JSON.stringify(frm).slice(0, 500)}`, true, true);
+        setTimeout(() => goTo(4), 2000);
+      } catch (e) {
+        showMsg("msg3", "فشل fetch-result: " + e.message, false);
+      }
+    }, 1500);
   } catch (err) {
     showMsg("msg3", "فشل الرفع: " + err.message, false);
   } finally { busy(btn, false); }
@@ -829,15 +707,41 @@ async function sendLiveness(base64Video) {
   return res;
 }
 
-async function sendFaceMatchReg() {
-  showMsg("msg4", "فحص الحيوية نجح، جاري مطابقة الوجه (face_match_reg)...", true, true);
+async function sendFaceMatch() {
+  showMsg("msg4", "جاري مطابقة الوجه (face-match)...", true, true);
+  const res = await apiFetch("/face-match/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      UserID: state.userId,
+      scrutinydoctype: state.docType,
+      language: "Arabic"
+    })
+  });
+  return res;
+}
+
+async function sendFaceMatchReg(transactionId) {
+  showMsg("msg4", "جاري مطابقة الوجه (face_match_reg)...", true, true);
   const res = await apiFetch("/face_match_reg/", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       UserID: state.userId,
-      language: "Arabic"
+      scrutinydoctype: state.docType,
+      language: "Arabic",
+      transactionId: transactionId || ""
     })
+  });
+  return res;
+}
+
+async function sendFetchResult() {
+  showMsg("msg4", "جاري جلب نتيجة OCR (fetch-result)...", true, true);
+  const res = await apiFetch("/fetch-result/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ UserID: state.userId, language: "Arabic" })
   });
   return res;
 }
@@ -879,6 +783,10 @@ captureBtn.addEventListener("click", async () => {
         const message =
           rm.message ?? rm.Message ?? rm.details ?? rm.resultMessage ?? d.message ?? "";
 
+        const transactionId =
+          rm.transactionId ?? rm.TransactionId ?? d.transactionId ?? d.TransactionId ?? "";
+        if (transactionId) state.transactionId = transactionId;
+
         const okStatus = ["00", "0", "success", "true"].includes(String(status).toLowerCase());
         if (!okStatus) {
           setTimeout(() => {
@@ -887,27 +795,32 @@ captureBtn.addEventListener("click", async () => {
           return;
         }
 
-        const fm = await sendFaceMatchReg();
-        const rawFm = JSON.stringify(fm.data, null, 2);
-        showMsg("msg4", `face_match_reg raw (HTTP ${fm.status}): ${rawFm.slice(0, 900)}`, true, true);
+        const fmReg = await sendFaceMatchReg(transactionId);
+        const rawFmReg = JSON.stringify(fmReg.data, null, 2);
+        showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg.slice(0, 900)}`, true, true);
 
-        const fd = fm.data || {};
+        const fd = fmReg.data || {};
         const frm = fd.ResultMessage || fd.resultMessage || fd.result || fd || {};
         const fvstatus = frm.fvstatus ?? frm.fvStatus ?? frm.status ?? fd.status ?? "";
         const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence ?? "";
         const fmessage = frm.message ?? frm.Message ?? fd.message ?? "";
 
         const faceOk = ["00", "0", "success"].includes(String(fvstatus).toLowerCase());
-        if (faceOk) {
+        if (!faceOk) {
           setTimeout(() => {
-            showMsg("msg4", `نجحت المطابقة (confidence=${fvconfidence}). الانتقال للاستمارة...`, true);
-            goTo(5);
+            showMsg("msg4", `فشل face_match_reg (status=${fvstatus}, confidence=${fvconfidence}): ${fmessage}`, false);
           }, 7000);
-        } else {
-          setTimeout(() => {
-            showMsg("msg4", `فشل المطابقة (status=${fvstatus}, confidence=${fvconfidence}): ${fmessage}`, false);
-          }, 7000);
+          return;
         }
+
+        const fr = await sendFetchResult();
+        const rawFr = JSON.stringify(fr.data, null, 2);
+        showMsg("msg4", `fetch-result raw (HTTP ${fr.status}): ${rawFr.slice(0, 900)}`, true, true);
+
+        setTimeout(() => {
+          showMsg("msg4", `نجحت المطابقة (confidence=${fvconfidence}). الانتقال للاستمارة...`, true);
+          goTo(5);
+        }, 7000);
       } catch (err) {
         showMsg("msg4", "فشل الإرسال: " + err.message, false);
       }
