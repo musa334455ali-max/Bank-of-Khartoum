@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
-Document + face verification via Regula (document-reader / face-liveness SDKs).
-Endpoints proxied:
-  /generate_captcha_img/   /new-user-details/   /ValidateOTP/
-  /upload-multiple/
-  /liveness-check/         /face_match_reg/      /face-match/
-  /acct-create-form
+Flow: phone -> OTP -> passport -> liveness video -> face_match_reg -> form.
+
+Run:
+    pip install flask requests
+    python app.py
+    open http://localhost:5000
 """
 
 from flask import Flask, Response, request
@@ -380,6 +380,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .status-msg {
     padding: 12px; border-radius: 8px; font-size: 13px;
     margin-top: 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
   }
   .status-ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
   .status-err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
@@ -449,7 +451,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </div>
 
 <main>
-  <!-- STEP 1 -->
   <section class="card" id="panel1">
     <h1>مرحباً بك في خدمة فتح الحسابات الإلكترونية من بنك الخرطوم</h1>
     <p class="lead">اتبع الخطوات الخمس لإكمال إنشاء الحساب.</p>
@@ -476,7 +477,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="status-msg hidden" id="msg1"></div>
   </section>
 
-  <!-- STEP 2 -->
   <section class="card hidden" id="panel2">
     <h1>التحقق من OTP</h1>
     <p class="lead">تم إرسال رسالة نصية قصيرة تحتوي على رمز التحقق OTP إلى البريد الإلكتروني ورقم الموبايل الخاص بك.</p>
@@ -498,7 +498,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="status-msg hidden" id="msg2"></div>
   </section>
 
-  <!-- STEP 3 -->
   <section class="card hidden" id="panel3">
     <h1>تحميل إثبات الشخصية</h1>
     <p class="lead">قم بتحميل صورة واضحة من جواز السفر أو البطاقة الوطنية.</p>
@@ -519,7 +518,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="status-msg hidden" id="msg3"></div>
   </section>
 
-  <!-- STEP 4 -->
   <section class="card hidden" id="panel4">
     <h1>وقت السيلفي!</h1>
     <p class="lead">استعد:</p>
@@ -544,7 +542,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <div class="status-msg hidden" id="msg4"></div>
   </section>
 
-  <!-- STEP 5 -->
   <section class="card hidden" id="panel5">
     <h1>استمارة البنك</h1>
     <p class="lead">أكمل البيانات المطلوبة لإنشاء الحساب.</p>
@@ -930,28 +927,47 @@ captureBtn.addEventListener("click", async () => {
       try {
         // 1) liveness-check
         const lv = await sendLiveness(b64);
-        const lrm = lv.data?.ResultMessage || lv.data || {};
-        const lstatus = lrm.status || lrm.Status || "";
-        const lmessage = lrm.message || lrm.Message || "";
-        const livenessOk = String(lstatus) === "00";
+        const rawLv = JSON.stringify(lv.data, null, 2);
+        showMsg("msg4", `liveness raw (HTTP ${lv.status}): ${rawLv.slice(0, 900)}`, true, true);
 
-        if (!livenessOk) {
-          showMsg("msg4", `رفض فحص الحيوية (status=${lstatus}): ${lmessage}`, false);
+        const d = lv.data || {};
+        const rm = d.ResultMessage || d.resultMessage || d.result || d || {};
+        const status =
+          rm.status ?? rm.Status ?? rm.statusCode ?? rm.StatusCode ??
+          rm.livenessStatus ?? rm.liveness_status ?? d.status ?? d.Status ?? "";
+        const message =
+          rm.message ?? rm.Message ?? rm.details ?? rm.resultMessage ?? d.message ?? "";
+
+        const okStatus = ["00", "0", "success", "true"].includes(String(status).toLowerCase());
+
+        if (!okStatus) {
+          setTimeout(() => {
+            showMsg("msg4", `رفض فحص الحيوية — raw أعلاه. status=${status} message=${message}`, false);
+          }, 7000);
           return;
         }
 
         // 2) face_match_reg
         const fm = await sendFaceMatchReg();
-        const frm = fm.data?.ResultMessage || fm.data || {};
-        const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? "";
-        const fvstatus = frm.fvstatus ?? frm.fvStatus ?? frm.status ?? "";
-        const fmessage = frm.message || frm.Message || "";
+        const rawFm = JSON.stringify(fm.data, null, 2);
+        showMsg("msg4", `face_match_reg raw (HTTP ${fm.status}): ${rawFm.slice(0, 900)}`, true, true);
 
-        if (String(fvstatus) === "00" || String(fvstatus).toLowerCase() === "success") {
-          showMsg("msg4", `نجحت المطابقة (confidence=${fvconfidence}). الانتقال للاستمارة...`, true);
-          setTimeout(() => goTo(5), 1500);
+        const fd = fm.data || {};
+        const frm = fd.ResultMessage || fd.resultMessage || fd.result || fd || {};
+        const fvstatus = frm.fvstatus ?? frm.fvStatus ?? frm.status ?? fd.status ?? "";
+        const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence ?? "";
+        const fmessage = frm.message ?? frm.Message ?? fd.message ?? "";
+
+        const faceOk = ["00", "0", "success"].includes(String(fvstatus).toLowerCase());
+        if (faceOk) {
+          setTimeout(() => {
+            showMsg("msg4", `نجحت المطابقة (confidence=${fvconfidence}). الانتقال للاستمارة...`, true);
+            goTo(5);
+          }, 7000);
         } else {
-          showMsg("msg4", `فشل مطابقة الوجه (status=${fvstatus}, confidence=${fvconfidence}): ${fmessage}`, false);
+          setTimeout(() => {
+            showMsg("msg4", `فشل المطابقة (status=${fvstatus}, confidence=${fvconfidence}): ${fmessage}`, false);
+          }, 7000);
         }
       } catch (err) {
         showMsg("msg4", "فشل الإرسال: " + err.message, false);
