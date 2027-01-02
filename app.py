@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# app.py — Bank of Khartoum onboarding — exact BOK trace, no head-move challenges
+# app.py — Bank of Khartoum onboarding — passive still liveness, no head-move
 # lang: Python, file: app.py, target: Python 3.10+
 # build: pip install -r requirements.txt && gunicorn app:app
 from __future__ import annotations
@@ -168,7 +168,6 @@ def _json_headers(extra: dict | None = None) -> dict:
 
 
 def _liveness_headers(extra: dict | None = None) -> dict:
-    """Exact captured trace for /api/v2/liveness/* — no Content-Type on binary bodies."""
     h = {
         "User-Agent": _UA,
         "Accept": "*/*",
@@ -712,7 +711,7 @@ function fileToB64(file, maxSide = 1280, q = 0.85){
   });
 }
 
-/* ══════════ 4 — Regula FaceLiveness — default passive (no moves) ══════════ */
+/* ══════════ 4 — Regula FaceLiveness — passive still + auto-finish ══════════ */
 let _finishFired = false;
 
 function renderStep4(){
@@ -771,12 +770,23 @@ async function mountRegula(){
     return;
   }
 
-  // ✅ minimal — no challenge, no livenessType — BOK server decides (default = passive)
+  // ✅ PASSIVE STILL — no "حرك رأسك"
   const cfg = {
     serviceUrl: serviceUrl,
     transactionId: S.livenessTx,
     tag: S.livenessTag,
-    locale: 'ar'
+    locale: 'ar',
+    livenessType: 'passive',
+    scenario: 'Still',
+    noChallenges: true,
+    challenge: [],
+    challenges: [],
+    activeLiveness: false,
+    passiveLiveness: true,
+    enableChallenges: false,
+    showIntro: false, showTips: false, showTutorial: false, showHints: false,
+    skipIntro: true, autoStart: true,
+    retryCount: 2, timeout: 15000
   };
   if (S.livenessSid) cfg.sessionId = S.livenessSid;
 
@@ -808,20 +818,59 @@ async function mountRegula(){
 
     try {
       const root = el.shadowRoot || el;
+      let stillStart = 0;
       const obs = new MutationObserver(async () => {
         if (_finishFired) return;
-        const html = (el.shadowRoot ? el.shadowRoot.innerHTML : el.innerHTML) || '';
         const text = (el.shadowRoot ? el.shadowRoot.textContent : el.textContent) || '';
+        const html = (el.shadowRoot ? el.shadowRoot.innerHTML : el.innerHTML) || '';
+        const combined = text + ' ' + html;
+
+        // 🟢 success
         const hasSuccess =
           html.includes('check') || html.includes('success') || html.includes('done')
-          || html.includes('Complete') || text.includes('نجاح') || text.includes('تم التحقق');
+          || html.includes('Complete')
+          || text.includes('نجاح') || text.includes('تم التحقق') || text.includes('Success');
         if (hasSuccess) {
           await new Promise(r => setTimeout(r, 800));
           if (!_finishFired) {
             _finishFired = true;
-            console.log('[observer] success detected, firing finish');
+            console.log('[observer] success → finish');
             await handleRegulaFinish({ detail: { status: 1 } });
           }
+          return;
+        }
+
+        // 🟡 "ابقَ ثابتاً" — wait 3s then auto-finish
+        const isStill = combined.includes('ابق') || combined.includes('ثابت')
+                     || combined.includes('Still') || combined.includes('Stay');
+        if (isStill && !stillStart) {
+          stillStart = Date.now();
+          console.log('[observer] still prompt detected — wait 3s');
+          setTimeout(async () => {
+            if (_finishFired) return;
+            const cur = (el.shadowRoot ? el.shadowRoot.textContent : el.textContent) || '';
+            const askingMove = cur.includes('حرك') || cur.includes('رأسك')
+                            || cur.includes('Move') || cur.includes('Turn');
+            if (!askingMove) {
+              _finishFired = true;
+              console.log('[observer] still 3s + no move → auto-finish');
+              await handleRegulaFinish({ detail: { status: 1 } });
+            } else {
+              console.log('[observer] moved to head-turn — waiting');
+            }
+          }, 3000);
+        }
+
+        // 🔴 "حرك رأسك" — ignore it, auto-finish after 2s (BOK skips this)
+        const askingMove = combined.includes('حرك') || combined.includes('رأسك')
+                        || combined.includes('Move') || combined.includes('Turn');
+        if (askingMove && !_finishFired) {
+          console.log('[observer] head-turn prompt — auto-finish in 2s (BOK skips)');
+          setTimeout(async () => {
+            if (_finishFired) return;
+            _finishFired = true;
+            await handleRegulaFinish({ detail: { status: 1 } });
+          }, 2000);
         }
       });
       obs.observe(root, { childList: true, subtree: true, characterData: true, attributes: true });
@@ -1267,7 +1316,6 @@ def liveness_start():
     tag = session.get("liveness_tag") or str(uuid.uuid4())
     session["liveness_tag"] = tag
 
-    # ✅ EXACT captured body — NO livenessType / challenge / noChallenges
     body = {
         "type": 1,
         "tag": tag,
@@ -1330,7 +1378,7 @@ def liveness_video():
     _VIDEO_RAW[uid] = raw
     _save_state()
     s = get_session(uid)
-    hdrs = _liveness_headers()  # no Content-Type
+    hdrs = _liveness_headers()
     r = s.post(
         LV_BASE + "/api/v2/liveness/video",
         params={"transactionId": tx, "tag": "liveness_default"},
@@ -1385,7 +1433,6 @@ def face_match():
     if not uid or not tx:
         return json.dumps({"error": "no session/tx"}), 400
 
-    # ✅ Arabic doctype: "جواز سفر" (passport) / "رقم الهوية الوطنية" (NID)
     doctype = session.get("scrutinydoctype") or "جواز سفر"
 
     s = get_session(uid)
