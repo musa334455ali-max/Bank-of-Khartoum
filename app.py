@@ -655,4 +655,249 @@ async function apiFetch(path, opts = {}) {
   return { ok: res.ok, status: res.status, data };
 }
 
-document.g
+document.getElementById("next1").addEventListener("click", async () => {
+  const btn = document.getElementById("next1");
+  hideMsg("msg1");
+
+  const phone = document.getElementById("phone").value.trim().replace(/[\s\-+]/g, "");
+  const email = document.getElementById("email").value.trim();
+
+  if (!phone || !email || !email.includes("@")) {
+    showMsg("msg1", "أكمل رقم الهاتف والبريد الإلكتروني.", false);
+    return;
+  }
+  if (!document.getElementById("agree").checked) {
+    showMsg("msg1", "يجب الموافقة على شروط الخدمة.", false);
+    return;
+  }
+
+  state.phone = phone;
+  state.email = email;
+
+  busy(btn, true);
+  try {
+    const cap = await apiFetch("/generate_captcha_img/", {
+      method: "GET",
+      headers: { "Accept": "application/json, text/plain, */*" }
+    });
+    const rm = cap.data?.ResultMessage || {};
+    const token = rm.captcha_token || rm.token;
+    if (!token) throw new Error("لم يرجع السيرفر توكن الكابتشا");
+    const captchaText = decodeCaptcha(token);
+    if (!captchaText) throw new Error("تعذر فك توكن الكابتشا");
+
+    state.captchaToken = token;
+    state.captchaText = captchaText;
+
+    const sub = await apiFetch("/new-user-details/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        MobileNumber: phone,
+        email: email,
+        captcha: captchaText,
+        language: "Arabic",
+        token: token
+      })
+    });
+
+    const srm = sub.data?.ResultMessage || {};
+    const userId = srm.UserId || srm.userID || srm.UserID || srm.userId;
+    if (!userId) throw new Error(srm.message || "لم يرجع UserId من السيرفر");
+
+    state.userId = userId;
+    goTo(2);
+  } catch (err) {
+    showMsg("msg1", "فشل الإرسال: " + err.message, false);
+  } finally {
+    busy(btn, false);
+  }
+});
+
+const otpInputs = [...document.querySelectorAll("#otpBoxes input")];
+otpInputs.forEach((inp, i) => {
+  inp.addEventListener("input", () => {
+    inp.value = inp.value.replace(/\D/g, "").slice(0, 1);
+    if (inp.value && i < otpInputs.length - 1) otpInputs[i + 1].focus();
+    document.getElementById("next2").disabled = otpInputs.some(x => !x.value);
+  });
+  inp.addEventListener("keydown", (e) => {
+    if (e.key === "Backspace" && !inp.value && i > 0) otpInputs[i - 1].focus();
+  });
+});
+document.getElementById("next2").addEventListener("click", async () => {
+  const btn = document.getElementById("next2");
+  hideMsg("msg2");
+  const code = otpInputs.map(x => x.value).join("");
+  if (code.length !== 6) {
+    showMsg("msg2", "أدخل الرمز المكون من 6 أرقام.", false);
+    return;
+  }
+  busy(btn, true);
+  try {
+    const res = await apiFetch("/ValidateOTP/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        MailToAddress: state.email,
+        OTPNumber: code,
+        SMSToAddress: state.phone,
+        UserID: state.userId,
+        language: "Arabic"
+      })
+    });
+    const rm = res.data?.ResultMessage || {};
+    if (rm.status !== "00") {
+      throw new Error(rm.message || "رمز التحقق غير صحيح");
+    }
+    goTo(3);
+  } catch (err) {
+    showMsg("msg2", "فشل التحقق: " + err.message, false);
+  } finally {
+    busy(btn, false);
+  }
+});
+document.getElementById("back2").addEventListener("click", () => goTo(1));
+
+let sec = 59 * 60 + 59;
+const timerEl = document.getElementById("timer");
+setInterval(() => {
+  if (sec <= 0) return;
+  sec--;
+  const m = String(Math.floor(sec / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  timerEl.textContent = `${m}:${s}`;
+}, 1000);
+
+const fileInput = document.getElementById("fileInput");
+const uploadBox = document.getElementById("uploadBox");
+uploadBox.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => {
+  const f = fileInput.files[0];
+  if (!f) return;
+  if (f.size > 5 * 1024 * 1024) {
+    showMsg("msg3", "حجم الملف أكبر من 5 ميجابايت.", false);
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    const dataUrl = reader.result;
+    state.docBase64 = dataUrl.split(",")[1];
+    uploadBox.classList.add("has-file");
+    uploadBox.querySelector("p").textContent = "تم اختيار: " + f.name;
+    document.getElementById("next3").disabled = false;
+    hideMsg("msg3");
+  };
+  reader.readAsDataURL(f);
+});
+document.getElementById("next3").addEventListener("click", async () => {
+  const btn = document.getElementById("next3");
+  hideMsg("msg3");
+  if (!state.docBase64) {
+    showMsg("msg3", "اختر صورة أولاً.", false);
+    return;
+  }
+  busy(btn, true);
+  try {
+    const res = await apiFetch("/upload-multiple/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        UserID: state.userId,
+        language: "Arabic",
+        data: { SudanPassport: state.docBase64 }
+      })
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    goTo(4);
+  } catch (err) {
+    showMsg("msg3", "فشل الرفع: " + err.message, false);
+  } finally {
+    busy(btn, false);
+  }
+});
+document.getElementById("back3").addEventListener("click", () => goTo(2));
+
+const video = document.getElementById("selfieVideo");
+const placeholder = document.getElementById("videoPlaceholder");
+const startBtn = document.getElementById("startCamera");
+const recordBtn = document.getElementById("recordBtn");
+let stream = null;
+
+startBtn.addEventListener("click", async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "user" }, audio: false
+    });
+    video.srcObject = stream;
+    video.classList.remove("hidden");
+    placeholder.classList.add("hidden");
+    startBtn.classList.add("hidden");
+    recordBtn.classList.remove("hidden");
+    hideMsg("msg4");
+  } catch (err) {
+    showMsg("msg4", "تعذر فتح الكاميرا: " + err.message, false);
+  }
+});
+
+recordBtn.addEventListener("click", () => {
+  recordBtn.style.background = "#999";
+  setTimeout(() => {
+    recordBtn.style.background = "#e53935";
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    goTo(5);
+  }, 2000);
+});
+
+document.getElementById("back4").addEventListener("click", () => {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  goTo(3);
+});
+
+document.getElementById("submit5").addEventListener("click", async () => {
+  const btn = document.getElementById("submit5");
+  hideMsg("msg5");
+  const name = document.getElementById("fullName").value.trim();
+  const addr = document.getElementById("address").value.trim();
+  const job = document.getElementById("job").value.trim();
+  if (!name || !addr || !job) {
+    showMsg("msg5", "أكمل جميع الحقول المطلوبة.", false);
+    return;
+  }
+  busy(btn, true);
+  try {
+    await apiFetch("/submit-form/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        userId: state.userId,
+        phone: state.phone,
+        email: state.email,
+        fullName: name,
+        address: addr,
+        job: job
+      })
+    });
+    showMsg("msg5", "تم إرسال طلبك بنجاح. سنتواصل معك قريباً.", true);
+  } catch (err) {
+    showMsg("msg5", "فشل الإرسال: " + err.message, false);
+  } finally {
+    busy(btn, false);
+  }
+});
+document.getElementById("back5").addEventListener("click", () => goTo(4));
+
+goTo(1);
+</script>
+</body>
+</html>
+"""
+
+
+@app.route("/")
+def index():
+    return Response(INDEX_HTML, mimetype="text/html")
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=False)
