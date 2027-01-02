@@ -404,7 +404,6 @@ const state = {
   docTypeArabic: "جواز سفر",
   videoBase64: null, transactionId: null, sig: null, sessionId: null,
   signatureBase64: null,
-  // Passport OCR data — from fetch-result response
   ocr: {
     Passport_Num: "P15977058",
     Expiry_DATE: "2036/11/01",
@@ -689,7 +688,7 @@ function blobToBase64(blob) {
 }
 
 async function runLiveness(b64video) {
-  showMsg("msg4", "1/2 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
+  showMsg("msg4", "1/3 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
   const startPayload = {
     type: 1, tag: "", tenant: null, env: null,
     metadata: {
@@ -732,7 +731,7 @@ async function runLiveness(b64video) {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
 
-  showMsg("msg4", `2/2 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
+  showMsg("msg4", `2/3 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
   const vidRes = await apiFetch(`/v2/liveness/video?transactionId=${encodeURIComponent(tid)}&tag=liveness_default`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
@@ -740,11 +739,27 @@ async function runLiveness(b64video) {
   });
   showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
 
-  showMsg("msg4", "تخطي liveness final — الانتقال مباشرة إلى face_match_reg", true, true);
-  return { tid };
+  const vd = vidRes.data || {};
+  const sig = vd.sig || vd.signature || vd.data?.sig || vd.data?.signature
+           || vd.result?.sig || vd.ResultMessage?.sig || "";
+  state.sig = sig;
+
+  showMsg("msg4", `3/3 التحقق النهائي (api/v2/liveness) — tid=${tid}`, true, true);
+  const finRes = await apiFetch(`/v2/liveness?sig=${encodeURIComponent(sig)}&transactionId=${encodeURIComponent(tid)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ transactionId: tid, sig: sig })
+  });
+  showMsg("msg4", `liveness (HTTP ${finRes.status}): ${JSON.stringify(finRes.data).slice(0, 500)}`, true, true);
+
+  const lv = finRes.data || {};
+  const lvSession = lv.sessionId ?? lv.session_id ?? "";
+  if (lvSession) state.sessionId = lvSession;
+
+  return { tid, sig, fin: finRes, sessionId: lvSession };
 }
 
-async function sendFaceMatchReg(transactionId) {
+async function sendFaceMatchReg(transactionId, sessionId) {
   showMsg("msg4", "جاري مطابقة الوجه (face_match_reg)...", true, true);
   const res = await apiFetch("/face_match_reg/", {
     method: "POST",
@@ -753,7 +768,8 @@ async function sendFaceMatchReg(transactionId) {
       UserID: state.userId,
       scrutinydoctype: state.docType,
       language: "Arabic",
-      transactionId: transactionId || ""
+      transactionId: transactionId || "",
+      sessionId: sessionId || ""
     })
   });
   return res;
@@ -794,9 +810,16 @@ captureBtn.addEventListener("click", async () => {
       state.videoBase64 = b64;
 
       try {
-        const { tid } = await runLiveness(b64);
+        let tid = "", sessionId = "";
+        try {
+          const lv = await runLiveness(b64);
+          tid = lv.tid;
+          sessionId = lv.sessionId;
+        } catch (lvErr) {
+          showMsg("msg4", `liveness فشل: ${lvErr.message} — تخطي إلى face_match_reg`, true, true);
+        }
 
-        const fmReg = await sendFaceMatchReg(tid);
+        const fmReg = await sendFaceMatchReg(tid, sessionId);
         const rawFmReg = JSON.stringify(fmReg.data, null, 2);
         showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg}`, true, true);
 
@@ -884,7 +907,6 @@ document.getElementById("submit5").addEventListener("click", async () => {
     const third = parts[2] || "";
     const last = parts.slice(3).join(" ") || parts[parts.length - 1] || "";
 
-    // Build exact formjson from capture
     const formjson = {
       customerdetails: [
         { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "1", Question: "Account Type", QuestionType: "input", Answer: "حساب توفير/ إدخاري" },
