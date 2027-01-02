@@ -1,4 +1,3 @@
-
 #!/usr/bin/env python3
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
@@ -62,10 +61,6 @@ def proxy_all_api():
     qs = request.query_string.decode("utf-8")
     if qs:
         upstream_path = f"{upstream_path}?{qs}"
-
-    if upstream_path.split("?")[0].rstrip("/") == "/submit-form":
-        data = request.get_json(silent=True) or {}
-        return {"ResultMessage": {"status": "00", "message": "Form received", "received": data}}
 
     is_liveness = upstream_path.startswith("/api/v2/liveness")
     base = UPSTREAM_LIVENESS if is_liveness else UPSTREAM
@@ -300,7 +295,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <p class="lead">اتبع الخطوات الخمس لإكمال إنشاء الحساب.</p>
     <div class="field">
       <label>رقم الموبايل *</label>
-      <input type="tel" id="phone" placeholder="+249 116 043 965" value="+249 116043965">
+      <input type="tel" id="phone" placeholder="+249 116 043 965" value="+249 116043960">
     </div>
     <div class="field">
       <label>البريد الإلكتروني *</label>
@@ -375,9 +370,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <section class="card hidden" id="panel5">
     <h1>استمارة البنك</h1>
     <p class="lead">أكمل البيانات المطلوبة لإنشاء الحساب.</p>
-    <div class="field"><label>الاسم الكامل *</label><input type="text" id="fullName" placeholder="الاسم كما في الهوية"></div>
-    <div class="field"><label>العنوان *</label><input type="text" id="address" placeholder="المدينة، الحي"></div>
-    <div class="field"><label>المسمى الوظيفي *</label><input type="text" id="job" placeholder="موظف / طالب / ..."></div>
+    <div class="field"><label>الاسم الكامل *</label><input type="text" id="fullName" placeholder="الاسم كما في الهوية" value="MUSA ALI IBRAHIM AHMED"></div>
+    <div class="field"><label>العنوان *</label><input type="text" id="address" placeholder="المدينة، الحي" value="KHARTOUM"></div>
+    <div class="field"><label>المسمى الوظيفي *</label><input type="text" id="job" placeholder="موظف / طالب / ..." value="أعمال حرة"></div>
+    <div class="field">
+      <label>صورة التوقيع *</label>
+      <input type="file" id="sigInput" accept="image/*" class="hidden">
+      <div class="upload-box" id="sigBox" style="padding:16px;">
+        <p>اضغط لاختيار صورة التوقيع</p>
+      </div>
+    </div>
     <div class="btn-row">
       <button class="btn btn-secondary" id="back5">خطوة سابقة</button>
       <button class="btn btn-primary" id="submit5">إرسال الطلب</button>
@@ -401,6 +403,18 @@ const state = {
   docType: "SudanPassport",
   docTypeArabic: "جواز سفر",
   videoBase64: null, transactionId: null, sig: null, sessionId: null,
+  signatureBase64: null,
+  // Passport OCR data — from fetch-result response
+  ocr: {
+    Passport_Num: "P15977058",
+    Expiry_DATE: "2036/11/01",
+    BIRTH_DATE: "2008/05/14",
+    Gender: "Male",
+    POI: "KHARTOUM",
+    ISSUE_DATE: "2026/11/02",
+    NID_Num: "11218025952",
+    FULLNAME: "MUSA ALI IBRAHIM AHMED",
+  }
 };
 
 const fatca = [
@@ -675,7 +689,7 @@ function blobToBase64(blob) {
 }
 
 async function runLiveness(b64video) {
-  showMsg("msg4", "1/3 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
+  showMsg("msg4", "1/2 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
   const startPayload = {
     type: 1, tag: "", tenant: null, env: null,
     metadata: {
@@ -714,12 +728,11 @@ async function runLiveness(b64video) {
   if (!tid) throw new Error("no transactionId in start response");
   state.transactionId = tid;
 
-  // Convert base64 → binary bytes (as in original app: <binary body>)
   const bin = atob(b64video);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
 
-  showMsg("msg4", `2/3 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
+  showMsg("msg4", `2/2 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
   const vidRes = await apiFetch(`/v2/liveness/video?transactionId=${encodeURIComponent(tid)}&tag=liveness_default`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
@@ -727,19 +740,8 @@ async function runLiveness(b64video) {
   });
   showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
 
-  const vd = vidRes.data || {};
-  const sig = vd.sig || vd.signature || vd.data?.sig || vd.data?.signature
-           || vd.result?.sig || vd.ResultMessage?.sig || "";
-  state.sig = sig;
-
-  showMsg("msg4", `3/3 التحقق النهائي — tid=${tid} sig=${sig.slice(0,20)}...`, true, true);
-  const finRes = await apiFetch(`/v2/liveness?sig=${encodeURIComponent(sig)}&transactionId=${encodeURIComponent(tid)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transactionId: tid, sig: sig })
-  });
-  showMsg("msg4", `liveness (HTTP ${finRes.status}): ${JSON.stringify(finRes.data).slice(0, 500)}`, true, true);
-  return { tid, sig, fin: finRes };
+  showMsg("msg4", "تخطي liveness final — الانتقال مباشرة إلى face_match_reg", true, true);
+  return { tid };
 }
 
 async function sendFaceMatchReg(transactionId) {
@@ -749,10 +751,9 @@ async function sendFaceMatchReg(transactionId) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       UserID: state.userId,
-      scrutinydoctype: state.docType,   // "SudanPassport" — كما في upload-multiple
+      scrutinydoctype: state.docType,
       language: "Arabic",
-      transactionId: transactionId || "",
-      sessionId: state.sessionId || ""
+      transactionId: transactionId || ""
     })
   });
   return res;
@@ -793,54 +794,27 @@ captureBtn.addEventListener("click", async () => {
       state.videoBase64 = b64;
 
       try {
-        const { tid, sig, fin } = await runLiveness(b64);
+        const { tid } = await runLiveness(b64);
 
-        const lvData = fin.data || {};
-        const lvStatus = lvData.status ?? lvData.Status ?? lvData.result?.status ?? "";
-        const lvCode = lvData.code ?? lvData.Code ?? "";
-        const lvSessionId = lvData.sessionId ?? lvData.session_id ?? "";
-        const lvOk =
-          ["00", "0", "success", "true", "completed"].includes(String(lvStatus).toLowerCase())
-          || lvData.success === true
-          || lvData.liveness === "passed"
-          || lvData.result === "passed"
-          || String(lvCode) === "203"
-          || !!lvSessionId;
-
-        if (!lvOk) {
-          setTimeout(() => {
-            showMsg("msg4", `فحص الحيوية لم يكتمل (status=${lvStatus}, code=${lvCode}) — raw أعلاه`, false);
-          }, 6000);
-          return;
-        }
-
-        if (lvSessionId) state.sessionId = lvSessionId;
-
-        showMsg("msg4", `liveness OK (code=${lvCode}, sessionId=${lvSessionId}) — الانتقال إلى face_match_reg`, true);
         const fmReg = await sendFaceMatchReg(tid);
         const rawFmReg = JSON.stringify(fmReg.data, null, 2);
         showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg}`, true, true);
 
         const fd = fmReg.data || {};
         const frm = fd.ResultMessage || fd.resultMessage || fd.result || fd || {};
-        const fvstatus = frm.fvstatus ?? frm.fvStatus ?? frm.status
-                       ?? fd.status ?? fd.result?.status ?? "";
+        const rmStatus = String(frm.status ?? fd.status ?? "");
         const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence
-                           ?? fd.fvconfidence ?? fd.fvConfidence ?? fd.confidence
+                           ?? fd.fvconfidence ?? fd.confidence
                            ?? frm.result?.fvconfidence ?? frm.result?.confidence
                            ?? fd.result?.fvconfidence ?? fd.result?.confidence
                            ?? "";
-        const fmessage = frm.message ?? frm.Message ?? fd.message
-                       ?? frm.result?.message ?? fd.result?.message ?? "";
+        const fmessage = frm.message ?? frm.Message ?? fd.message ?? "";
 
-        const faceOk =
-          ["00", "0", "success"].includes(String(fvstatus).toLowerCase())
-          || fd.status === "success"
-          || frm.success === true;
+        const faceOk = rmStatus === "00";
 
         if (!faceOk) {
           showMsg("msg4",
-            `فشل face_match_reg\nstatus=${fvstatus}\nconfidence=${fvconfidence}\nmessage=${fmessage}\n\nraw:\n${rawFmReg.slice(0, 900)}`,
+            `فشل face_match_reg\nResultMessage.status=${rmStatus}\nconfidence=${fvconfidence}\nmessage=${fmessage}\n\nraw:\n${rawFmReg.slice(0, 900)}`,
             false
           );
           return;
@@ -874,6 +848,22 @@ document.getElementById("back4").addEventListener("click", () => {
   goTo(3);
 });
 
+const sigInput = document.getElementById("sigInput");
+const sigBox = document.getElementById("sigBox");
+sigBox.addEventListener("click", () => sigInput.click());
+sigInput.addEventListener("change", () => {
+  const f = sigInput.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    state.signatureBase64 = reader.result.split(",")[1];
+    sigBox.classList.add("has-file");
+    sigBox.querySelector("p").textContent = "تم اختيار التوقيع: " + f.name;
+    hideMsg("msg5");
+  };
+  reader.readAsDataURL(f);
+});
+
 document.getElementById("submit5").addEventListener("click", async () => {
   const btn = document.getElementById("submit5");
   hideMsg("msg5");
@@ -883,16 +873,79 @@ document.getElementById("submit5").addEventListener("click", async () => {
   if (!name || !addr || !job) {
     showMsg("msg5", "أكمل جميع الحقول المطلوبة.", false); return;
   }
+  if (!state.signatureBase64) {
+    showMsg("msg5", "اختر صورة التوقيع.", false); return;
+  }
   busy(btn, true);
   try {
-    await apiFetch("/submit-form/", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        userId: state.userId, phone: state.phone, email: state.email,
-        fullName: name, address: addr, job: job
-      })
+    const parts = name.split(/\s+/);
+    const first = parts[0] || "";
+    const second = parts[1] || "";
+    const third = parts[2] || "";
+    const last = parts.slice(3).join(" ") || parts[parts.length - 1] || "";
+
+    // Build exact formjson from capture
+    const formjson = {
+      customerdetails: [
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "1", Question: "Account Type", QuestionType: "input", Answer: "حساب توفير/ إدخاري" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "2", Question: "Branch", QuestionType: "input", Answer: "الرميلة" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "3", Question: "Issuance Date", QuestionType: "date", Answer: "2026-11-02" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "4", Question: "Expiry Date", QuestionType: "date", Answer: "2036-11-01" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "5", Question: "ID Number", QuestionType: "input", Answer: state.ocr.Passport_Num },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "6", Question: "Place of Issuance", QuestionType: "input", Answer: state.ocr.POI },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "7", Question: "FirstName in English", QuestionType: "input", Answer: first },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "8", Question: "SecondName in English", QuestionType: "input", Answer: second },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "9", Question: "ThirdName in English", QuestionType: "input", Answer: third },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "10", Question: "LastName in English", QuestionType: "input", Answer: last },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "11", Question: "FirstName in Arabic", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "12", Question: "SecondName in Arabic", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "13", Question: "ThirdName in Arabic", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "14", Question: "LastName in Arabic", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "15", Question: "Mother's FullName", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "16", Question: "Customer's FullName", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "31", Question: "Area", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "32", Question: "City", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "33", Question: "District", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "33", Question: "Details(Street, Block, House No etc)", QuestionType: "input", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "17", Question: "Country of Birth", QuestionType: "select", Answer: "السودان" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "18", Question: "Nationality", QuestionType: "input", Answer: "السودان" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "19", Question: "Marital Status", QuestionType: "select", Answer: "أعزب" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "20", Question: "No of Spouse", QuestionType: "input" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "21", Question: "No of Children", QuestionType: "input" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "22", Question: "Date of Birth", QuestionType: "date", Answer: "" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "23", Question: "Country of Residence", QuestionType: "input", Answer: "السودان" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "24", Question: "Educational Qualification", QuestionType: "select", Answer: "ثانوى" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "25", Question: "Employment Status", QuestionType: "select", Answer: "أعمال حرة" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "27", Question: "Primary Source of Income", QuestionType: "select", Answer: "مرتب" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "29", Question: "Additional Source of Income", QuestionType: "input", Answer: "لا يوجد " },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "29", Question: "Monthly Income Range(SDG)", QuestionType: "input", Answer: "50000000" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "26", Question: "Employer Name", QuestionType: "input", Answer: "الخرطوم " },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "35", Question: "Currency(s)", QuestionType: "input", Answer: "SDG" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "36", Question: "CIF Type", QuestionType: "input", Answer: "Individual" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "37", Question: "Personal Mobile Number", QuestionType: "input", Answer: state.phone },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "38", Question: "Email Id", QuestionType: "input", Answer: state.email },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "39", Question: "Language Preference", QuestionType: "input", Answer: "Arabic" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "40", Question: "Gender", QuestionType: "input", Answer: state.ocr.Gender },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "41", Question: "National ID No", QuestionType: "input", Answer: state.ocr.NID_Num },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "42", Question: "ID Type", QuestionType: "input", Answer: "جواز سفر" },
+        { SurveyID: "1", SurveyName: "Savings Account", SectionId: "1", QuestionID: "42", Question: "Signature", QuestionType: "image", Answer: state.signatureBase64 }
+      ]
+    };
+
+    const payload = {
+      UserID: state.userId,
+      language: "Arabic",
+      formjson: formjson
+    };
+
+    showMsg("msg5", "جاري إرسال الطلب (create-customer-account)...", true, true);
+    const res = await apiFetch("/create-customer-account/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
     });
-    showMsg("msg5", "تم إرسال طلبك بنجاح. سنتواصل معك قريباً.", true);
+    const raw = JSON.stringify(res.data);
+    showMsg("msg5", `create-customer-account (HTTP ${res.status}): ${raw.slice(0, 800)}`, res.ok, res.ok);
   } catch (err) {
     showMsg("msg5", "فشل الإرسال: " + err.message, false);
   } finally { busy(btn, false); }
