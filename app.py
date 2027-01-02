@@ -2,12 +2,18 @@
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
 
-Liveness flow (per capture):
-  1. POST :20443/api/v2/liveness/start                 -> transactionId
-  2. POST :20443/api/v2/liveness/video?transactionId=..&tag=liveness_default
-  3. POST :20443/api/v2/liveness?sig=..&transactionId=..  (with X-CLIENT-KEY)
-  4. POST :18443/face_match_reg/  (UserID, scrutinydoctype, language, transactionId)
-  5. POST :18443/fetch-result/    (UserID, language)
+Flow:
+  1. phone + email -> captcha JWT -> new-user-details -> UserId
+  2. OTP -> ValidateOTP
+  3. passport -> upload-multiple -> process_files_reg -> fetch-result
+  4. liveness on :20443 (start -> video -> liveness) with X-CLIENT-KEY + sig
+     then face_match_reg on :18443 (scrutinydoctype = "جواز سفر")
+     then fetch-result on :18443
+  5. bank form
+
+Run:
+    pip install flask requests
+    python app.py
 """
 
 from flask import Flask, Response, request
@@ -59,13 +65,17 @@ def proxy_all_api():
 
     raw_path = request.path
     if raw_path.startswith("/api/v2/liveness"):
-        upstream_path = raw_path  # keep /api prefix — bok-sd expects it
+        upstream_path = raw_path
     else:
         upstream_path = raw_path[len("/api"):]
         if not upstream_path.startswith("/"):
             upstream_path = "/" + upstream_path
 
-    if upstream_path.rstrip("/") == "/submit-form":
+    qs = request.query_string.decode("utf-8")
+    if qs:
+        upstream_path = f"{upstream_path}?{qs}"
+
+    if upstream_path.split("?")[0].rstrip("/") == "/submit-form":
         data = request.get_json(silent=True) or {}
         return {"ResultMessage": {"status": "00", "message": "Form received", "received": data}}
 
@@ -79,7 +89,7 @@ def proxy_all_api():
     headers = dict(UPSTREAM_HEADERS)
     if upstream_path.startswith("/api/v2/liveness"):
         headers["X-CLIENT-KEY"] = request.headers.get("X-CLIENT-KEY") or DEFAULT_CLIENT_KEY
-    if upstream_path == "/api/v2/liveness/video":
+    if upstream_path.startswith("/api/v2/liveness/video"):
         headers["Content-Type"] = "application/octet-stream"
         headers.pop("Accept", None)
 
@@ -402,7 +412,7 @@ const state = {
   otp: "", docBase64: null,
   docType: "SudanPassport",
   docTypeArabic: "جواز سفر",
-  videoBase64: null, transactionId: null,
+  videoBase64: null, transactionId: null, sig: null,
 };
 
 const fatca = [
@@ -724,14 +734,20 @@ async function runLiveness(b64video) {
   });
   showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
 
-  showMsg("msg4", `3/3 التحقق النهائي (api/v2/liveness) — tid=${tid}`, true, true);
-  const finRes = await apiFetch(`/v2/liveness?sig=&transactionId=${encodeURIComponent(tid)}`, {
+  // Extract sig from video response
+  const vd = vidRes.data || {};
+  const sig = vd.sig || vd.signature || vd.data?.sig || vd.data?.signature
+           || vd.result?.sig || vd.ResultMessage?.sig || "";
+  state.sig = sig;
+
+  showMsg("msg4", `3/3 التحقق النهائي — tid=${tid} sig=${sig.slice(0,20)}...`, true, true);
+  const finRes = await apiFetch(`/v2/liveness?sig=${encodeURIComponent(sig)}&transactionId=${encodeURIComponent(tid)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transactionId: tid })
+    body: JSON.stringify({ transactionId: tid, sig: sig })
   });
   showMsg("msg4", `liveness (HTTP ${finRes.status}): ${JSON.stringify(finRes.data).slice(0, 500)}`, true, true);
-  return { tid, fin: finRes };
+  return { tid, sig, fin: finRes };
 }
 
 async function sendFaceMatchReg(transactionId) {
@@ -784,7 +800,7 @@ captureBtn.addEventListener("click", async () => {
       state.videoBase64 = b64;
 
       try {
-        const { tid, fin } = await runLiveness(b64);
+        const { tid, sig, fin } = await runLiveness(b64);
 
         const lvData = fin.data || {};
         const lvStatus = lvData.status ?? lvData.Status ?? lvData.result?.status ?? "";
