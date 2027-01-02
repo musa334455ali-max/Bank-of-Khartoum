@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
-All /api/<path> forwarded to onlineaccount.bok-sd.com:18443/<path>.
+
+All /api/<path> requests are forwarded to onlineaccount.bok-sd.com:18443/<path>.
+No hardcoded per-route decorators — one catch-all before_request handles everything.
 """
 
 from flask import Flask, Response, request
@@ -46,6 +48,8 @@ def proxy_all_api():
         return None
 
     upstream_path = request.path[len("/api"):]
+    if not upstream_path.startswith("/"):
+        upstream_path = "/" + upstream_path
 
     if upstream_path.rstrip("/") == "/submit-form":
         data = request.get_json(silent=True) or {}
