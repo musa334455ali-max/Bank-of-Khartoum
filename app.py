@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-app.py — Bank of Khartoum onboarding web app (single-file).
+app.py — Bank of Khartoum onboarding web app.
+Uses the same Regula Face SDK web component as the bank.
 """
 
 from flask import Flask, Response, request
@@ -32,11 +33,6 @@ UPSTREAM_HEADERS = {
     "sec-ch-ua-platform": '"Android"',
     "Sec-GPC": "1",
 }
-
-DEFAULT_CLIENT_KEY = (
-    '{"buffer":"BGVG2vVWN51ZPV0tcGBkij/LVSioUwBQ4bAuCWg747C5FN1dvWMQSBK6OfSPEgy86SOOnLkm7TDICinjYtA7ff0=",'
-    '"curveType":"prime256v1","keyType":"publicKey"}'
-)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024
@@ -70,8 +66,12 @@ def proxy_all_api():
     body = request.get_data() if method == "POST" else None
 
     headers = dict(UPSTREAM_HEADERS)
-    if upstream_path.startswith("/api/v2/liveness"):
-        headers["X-CLIENT-KEY"] = request.headers.get("X-CLIENT-KEY") or DEFAULT_CLIENT_KEY
+
+    # forward X-CLIENT-KEY as-is (browser-generated ECDSA per session)
+    ck = request.headers.get("X-CLIENT-KEY")
+    if ck:
+        headers["X-CLIENT-KEY"] = ck
+
     if upstream_path.startswith("/api/v2/liveness/video"):
         headers["Content-Type"] = "application/octet-stream"
         headers.pop("Accept", None)
@@ -118,6 +118,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>بنك الخرطوم — فتح الحساب الإلكتروني</title>
+
+<!-- Regula Face SDK web component (same as bank) -->
+<script type="module" src="https://unpkg.com/@regulaforensics/vp-frontend-face-components@latest/dist/_7a9664a7a4cb.js"></script>
+
 <style>
   :root {
     --gold: #b8973c; --gold-dark: #9c7d2c; --green: #3d8b3d;
@@ -234,6 +238,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     background: var(--green); color: #fff;
     display: grid; place-items: center; font-size: 12px; flex-shrink: 0;
   }
+
   .video-frame {
     background: #111; border-radius: var(--radius);
     aspect-ratio: 4/5; display: grid; place-items: center;
@@ -241,6 +246,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .video-frame video { width: 100%; height: 100%; object-fit: cover; }
   .video-placeholder { color: #666; font-size: 13px; text-align: center; padding: 20px; }
+
   .capture-btn {
     display: block; margin: 16px auto 0; width: 64px; height: 64px;
     border-radius: 50%; border: 4px solid #fff; background: #e53935;
@@ -355,15 +361,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <li><span class="check">✓</span> لا توجد زينات: نظارات، قناع، قبعة وما إلى ذلك.</li>
       <li><span class="check">✓</span> الكاميرا على مستوى العينين.</li>
     </ul>
-    <div class="video-frame" id="videoFrame">
-      <div class="video-placeholder" id="videoPlaceholder">اضغط "لبدء" لفتح الكاميرا</div>
-      <video id="selfieVideo" class="hidden" autoplay playsinline muted></video>
-    </div>
+
+    <!-- Regula Face SDK web component -->
+    <face-liveness
+      id="faceLiveness"
+      serviceUrl="https://onlineaccount.bok-sd.com:20443"
+      livenessType="1"
+      retryCount="5"
+      locale="ar"
+      style="display:block;width:100%;min-height:400px;background:#111;border-radius:12px;"
+    ></face-liveness>
+
     <div class="btn-row">
       <button class="btn btn-secondary" id="back4">خطوة سابقة</button>
-      <button class="btn btn-primary" id="startCamera">لبدء</button>
     </div>
-    <button class="capture-btn hidden" id="captureBtn" title="تسجيل 10 ثوان"></button>
     <div class="status-msg hidden" id="msg4"></div>
   </section>
 
@@ -402,7 +413,7 @@ const state = {
   otp: "", docBase64: null,
   docType: "SudanPassport",
   docTypeArabic: "جواز سفر",
-  videoBase64: null, transactionId: null, sig: null, sessionId: null,
+  transactionId: null, sessionId: null,
   livenessStatus: "",
   signatureBase64: null,
   ocr: {
@@ -658,233 +669,97 @@ document.getElementById("next3").addEventListener("click", async () => {
 });
 document.getElementById("back3").addEventListener("click", () => goTo(2));
 
-const video = document.getElementById("selfieVideo");
-const placeholder = document.getElementById("videoPlaceholder");
-const startBtn = document.getElementById("startCamera");
-const captureBtn = document.getElementById("captureBtn");
-let stream = null;
-let recorder = null;
-let chunks = [];
-let recording = false;
+// ============================================================
+// Regula Face SDK — web component events
+// ============================================================
+const faceLiveness = document.getElementById("faceLiveness");
+if (faceLiveness) {
+  faceLiveness.addEventListener("face-liveness", (e) => {
+    const detail = e.detail || {};
+    console.log("Face Liveness Event:", detail);
+    const action = detail.action || "";
+    const data = detail.data || {};
 
-startBtn.addEventListener("click", async () => {
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: "user" }, audio: false
-    });
-    video.srcObject = stream;
-    video.classList.remove("hidden");
-    placeholder.classList.add("hidden");
-    startBtn.classList.add("hidden");
-    captureBtn.classList.remove("hidden");
-    hideMsg("msg4");
-  } catch (err) {
-    showMsg("msg4", "تعذر فتح الكاميرا: " + err.message, false);
-  }
-});
+    if (action === "PROCESS_FINISHED" || action === "PROCESS_FINISHED") {
+      const response = data.response || data || {};
+      const status = response.status;
+      const code = response.code;
+      const transactionId = response.transactionId || state.transactionId;
+      const sessionId = response.sessionId || "";
 
-function blobToBase64(blob) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result.split(",")[1]);
-    r.onerror = reject;
-    r.readAsDataURL(blob);
-  });
-}
+      console.log("FINAL:", { status, code, transactionId, sessionId, response });
 
-async function runLiveness(b64video) {
-  showMsg("msg4", "1/3 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
-  const startPayload = {
-    type: 1, tag: "", tenant: null, env: null,
-    metadata: {
-      platform: "Web", osVersion: "12.0.0", sdkVersion: "8.5",
-      hostAppId: "https://onlineaccount.bok-sd.com",
-      userID: state.userId,
-      deviceModel: "Android/12.0.0 Brave/159.0.0.0",
-      hostAppVersion: "Brave/159.0.0.0",
-      rawCH: {
-        brands: [
-          { brand: "Brave", version: "159" },
-          { brand: "Not/A)Brand", version: "8" },
-          { brand: "Chromium", version: "159" }
-        ],
-        mobile: true, platform: "Android", platformVersion: "12.0.0"
-      },
-      cameraState: [],
-      serviceUrl: "https://onlineaccount.bok-sd.com:20443",
-      currentCameraInfo: {},
-      rawUA: navigator.userAgent,
-      ramTotalGB: 8
-    }
-  };
+      state.transactionId = transactionId;
+      state.sessionId = sessionId;
+      state.livenessStatus = status;
 
-  const startRes = await apiFetch("/v2/liveness/start", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(startPayload)
-  });
-  showMsg("msg4", `start (HTTP ${startRes.status}): ${JSON.stringify(startRes.data).slice(0, 500)}`, true, true);
-
-  const sd = startRes.data || {};
-  const tid = sd.transactionId || sd.transaction_id
-           || sd.data?.transactionId || sd.response?.transactionId
-           || sd.result?.transactionId || sd.ResultMessage?.transactionId || "";
-  if (!tid) throw new Error("no transactionId in start response");
-  state.transactionId = tid;
-
-  const bin = atob(b64video);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-
-  showMsg("msg4", `2/3 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
-  const vidRes = await apiFetch(`/v2/liveness/video?transactionId=${encodeURIComponent(tid)}&tag=liveness_default`, {
-    method: "POST",
-    headers: { "Content-Type": "application/octet-stream" },
-    body: bytes
-  });
-  showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
-
-  const vd = vidRes.data || {};
-  const sig = vd.sig || vd.signature || vd.data?.sig || vd.data?.signature
-           || vd.result?.sig || vd.ResultMessage?.sig || "";
-  state.sig = sig;
-
-  showMsg("msg4", "انتظار 3 ثوانٍ لمعالجة الفيديو...", true, true);
-  await new Promise(r => setTimeout(r, 3000));
-
-  showMsg("msg4", `3/3 التحقق النهائي (api/v2/liveness) — tid=${tid} sig=${sig.slice(0,20)}...`, true, true);
-  const finRes = await apiFetch(`/v2/liveness?sig=${encodeURIComponent(sig)}&transactionId=${encodeURIComponent(tid)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transactionId: tid, sig: sig })
-  });
-  showMsg("msg4", `liveness (HTTP ${finRes.status}): ${JSON.stringify(finRes.data).slice(0, 500)}`, true, true);
-
-  const lv = finRes.data || {};
-  const lvCode = lv.code ?? lv.Code ?? "";
-  const lvStatus = lv.status ?? lv.Status ?? "";
-  const lvSession = lv.sessionId ?? lv.session_id ?? "";
-  if (lvSession) state.sessionId = lvSession;
-  state.livenessStatus = lvStatus;
-
-  const livenessOk = String(lvCode) === "0" && String(lvStatus) === "0";
-  showMsg("msg4", `liveness: code=${lvCode} status=${lvStatus} sessionId=${lvSession} → ${livenessOk ? "PASSED ✅" : "FAILED ❌"}`, true, true);
-
-  return { tid, sig, sessionId: lvSession, livenessStatus: lvStatus, livenessCode: lvCode, livenessOk };
-}
-
-async function sendFaceMatchReg(transactionId, sessionId) {
-  showMsg("msg4", "جاري مطابقة الوجه (face_match_reg)...", true, true);
-  const res = await apiFetch("/face_match_reg/", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      UserID: state.userId,
-      scrutinydoctype: state.docType,
-      language: "Arabic",
-      transactionId: transactionId || "",
-      sessionId: sessionId || ""
-    })
-  });
-  return res;
-}
-
-async function sendFetchResult() {
-  showMsg("msg4", "جاري جلب نتيجة OCR (fetch-result)...", true, true);
-  const res = await apiFetch("/fetch-result/", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ UserID: state.userId, language: "Arabic" })
-  });
-  return res;
-}
-
-captureBtn.addEventListener("click", async () => {
-  if (recording) return;
-  recording = true;
-  captureBtn.style.background = "#999";
-  hideMsg("msg4");
-
-  try {
-    const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
-      ? "video/webm;codecs=vp9"
-      : (MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "video/mp4");
-    recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1500000 });
-    chunks = [];
-    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
-    recorder.onstop = async () => {
-      if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
-      video.classList.add("hidden");
-      captureBtn.classList.add("hidden");
-      recording = false;
-      captureBtn.style.background = "#e53935";
-
-      const blob = new Blob(chunks, { type: mime });
-      const b64 = await blobToBase64(blob);
-      state.videoBase64 = b64;
-
-      try {
-        const lv = await runLiveness(b64);
-
-        if (!lv.livenessOk) {
-          showMsg("msg4", `liveness لم يجتز (code=${lv.livenessCode}, status=${lv.livenessStatus}) — لن نُرسل face_match_reg`, false);
-          return;
-        }
-
-        showMsg("msg4", "liveness اجتاز ✅ — إرسال face_match_reg...", true, true);
-
-        const fmReg = await sendFaceMatchReg(lv.tid, lv.sessionId);
-        const rawFmReg = JSON.stringify(fmReg.data, null, 2);
-        showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg}`, true, true);
-
-        const fd = fmReg.data || {};
-        const frm = fd.ResultMessage || fd.resultMessage || fd.result || fd || {};
-        const rmStatus = String(frm.status ?? fd.status ?? "");
-        const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence
-                           ?? fd.fvconfidence ?? fd.confidence
-                           ?? frm.result?.fvconfidence ?? frm.result?.confidence
-                           ?? fd.result?.fvconfidence ?? fd.result?.confidence
-                           ?? "";
-        const fvstatusBool = frm.fvstatus ?? frm.result?.fvstatus ?? fd.fvstatus ?? false;
-        const fmessage = frm.message ?? frm.Message ?? fd.message ?? "";
-
-        if (rmStatus !== "00" || fvstatusBool !== true) {
-          showMsg("msg4",
-            `فشل face_match_reg\nResultMessage.status=${rmStatus}\nfvstatus=${fvstatusBool}\nconfidence=${fvconfidence}\nmessage=${fmessage}\n\nraw:\n${rawFmReg.slice(0, 900)}`,
-            false
-          );
-          return;
-        }
-
-        showMsg("msg4", `face_match_reg نجح ✅ — fvstatus=${fvstatusBool}, confidence=${fvconfidence}`, true);
-
-        const fr = await sendFetchResult();
-        const rawFr = JSON.stringify(fr.data, null, 2);
-        showMsg("msg4", `fetch-result raw (HTTP ${fr.status}): ${rawFr.slice(0, 900)}`, true, true);
-
-        setTimeout(() => {
-          showMsg("msg4", `نجحت المطابقة (confidence=${fvconfidence}). الانتقال للاستمارة...`, true);
-          goTo(5);
-        }, 5000);
-      } catch (err) {
-        showMsg("msg4", "فشل الإرسال: " + err.message, false);
+      if (status === 0 && code === 0) {
+        // liveness confirmed
+        onLivenessSuccess(transactionId, sessionId);
+      } else {
+        showMsg("msg4", `liveness لم يجتز (code=${code}, status=${status})`, false);
       }
-    };
+    }
 
-    recorder.start();
-    setTimeout(() => { if (recorder && recorder.state !== "inactive") recorder.stop(); }, 10000);
+    if (action === "PROCESS_ERROR") {
+      showMsg("msg4", "خطأ في liveness: " + JSON.stringify(data).slice(0, 300), false);
+    }
+  });
+}
 
+async function onLivenessSuccess(transactionId, sessionId) {
+  showMsg("msg4", `liveness نجح ✅ — tid=${transactionId} sid=${sessionId}`, true);
+
+  try {
+    const fmReg = await apiFetch("/face_match_reg/", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        UserID: state.userId,
+        scrutinydoctype: state.docType,
+        language: "Arabic",
+        transactionId: transactionId || "",
+        sessionId: sessionId || ""
+      })
+    });
+
+    const rawFmReg = JSON.stringify(fmReg.data, null, 2);
+    showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg}`, true, true);
+
+    const fd = fmReg.data || {};
+    const frm = fd.ResultMessage || fd.resultMessage || fd.result || fd || {};
+    const rmStatus = String(frm.status ?? fd.status ?? "");
+    const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? frm.confidence
+                       ?? fd.fvconfidence ?? fd.confidence ?? "";
+    const fvstatusBool = frm.fvstatus ?? frm.result?.fvstatus ?? fd.fvstatus ?? false;
+
+    if (rmStatus !== "00" || fvstatusBool !== true) {
+      showMsg("msg4",
+        `فشل face_match_reg\nstatus=${rmStatus}\nfvstatus=${fvstatusBool}\nconfidence=${fvconfidence}\n\nraw:\n${rawFmReg.slice(0, 900)}`,
+        false
+      );
+      return;
+    }
+
+    showMsg("msg4", `face_match_reg نجح ✅ — confidence=${fvconfidence}`, true);
+
+    // fetch-result
+    const fr = await apiFetch("/fetch-result/", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ UserID: state.userId, language: "Arabic" })
+    });
+    showMsg("msg4", `fetch-result (HTTP ${fr.status}): ${JSON.stringify(fr.data).slice(0, 600)}`, true, true);
+
+    setTimeout(() => {
+      showMsg("msg4", `نجحت المطابقة (confidence=${fvconfidence}). الانتقال للاستمارة...`, true);
+      goTo(5);
+    }, 5000);
   } catch (err) {
-    showMsg("msg4", "تعذر بدء التسجيل: " + err.message, false);
-    recording = false;
-    captureBtn.style.background = "#e53935";
+    showMsg("msg4", "فشل الإرسال: " + err.message, false);
   }
-});
+}
 
-document.getElementById("back4").addEventListener("click", () => {
-  if (stream) stream.getTracks().forEach(t => t.stop());
-  goTo(3);
-});
+document.getElementById("back4").addEventListener("click", () => goTo(3));
 
 const sigInput = document.getElementById("sigInput");
 const sigBox = document.getElementById("sigBox");
