@@ -2,10 +2,12 @@
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
 
-Liveness routing:
-  - /api/v2/liveness*  -> https://onlineaccount.bok-sd.com:20443/api/v2/liveness*
-  - /api/liveness-check/ -> https://onlineaccount.bok-sd.com:20443/liveness-check/
-  - everything else    -> https://onlineaccount.bok-sd.com:18443/<path>
+Liveness flow (per capture):
+  1. POST :20443/api/v2/liveness/start                 -> transactionId
+  2. POST :20443/api/v2/liveness/video?transactionId=..&tag=liveness_default
+  3. POST :20443/api/v2/liveness?sig=..&transactionId=..  (with X-CLIENT-KEY)
+  4. POST :18443/face_match_reg/  (UserID, scrutinydoctype, language, transactionId)
+  5. POST :18443/fetch-result/    (UserID, language)
 """
 
 from flask import Flask, Response, request
@@ -55,10 +57,9 @@ def proxy_all_api():
     if not request.path.startswith("/api/"):
         return None
 
-    # keep /api prefix for v2 liveness paths (they literally start with /api/)
     raw_path = request.path
     if raw_path.startswith("/api/v2/liveness"):
-        upstream_path = raw_path
+        upstream_path = raw_path  # keep /api prefix — bok-sd expects it
     else:
         upstream_path = raw_path[len("/api"):]
         if not upstream_path.startswith("/"):
@@ -68,10 +69,7 @@ def proxy_all_api():
         data = request.get_json(silent=True) or {}
         return {"ResultMessage": {"status": "00", "message": "Form received", "received": data}}
 
-    is_liveness = (
-        upstream_path.startswith("/api/v2/liveness")
-        or upstream_path.rstrip("/") == "/liveness-check"
-    )
+    is_liveness = upstream_path.startswith("/api/v2/liveness")
     base = UPSTREAM_LIVENESS if is_liveness else UPSTREAM
     url = base + upstream_path
 
@@ -79,9 +77,8 @@ def proxy_all_api():
     body = request.get_data() if method == "POST" else None
 
     headers = dict(UPSTREAM_HEADERS)
-    headers["X-CLIENT-KEY"] = request.headers.get("X-CLIENT-KEY") or DEFAULT_CLIENT_KEY
-
-    # binary video upload — don't force json content-type
+    if upstream_path.startswith("/api/v2/liveness"):
+        headers["X-CLIENT-KEY"] = request.headers.get("X-CLIENT-KEY") or DEFAULT_CLIENT_KEY
     if upstream_path == "/api/v2/liveness/video":
         headers["Content-Type"] = "application/octet-stream"
         headers.pop("Accept", None)
@@ -680,7 +677,7 @@ function blobToBase64(blob) {
 }
 
 async function runLiveness(b64video) {
-  showMsg("msg4", "1/3 بدء جلسة الحيوية...", true, true);
+  showMsg("msg4", "1/3 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
   const startPayload = {
     type: 1, tag: "", tenant: null, env: null,
     metadata: {
@@ -689,51 +686,34 @@ async function runLiveness(b64video) {
       userID: state.userId,
       deviceModel: "Android/12.0.0 Brave/159.0.0.0",
       hostAppVersion: "Brave/159.0.0.0",
-      rawCH: { brands: [], mobile: true, platform: "Android", platformVersion: "12.0.0" },
-      cameraState: [], serviceUrl: "https://onlineaccount.bok-sd.com:20443",
-      currentCameraInfo: {}, rawUA: navigator.userAgent, ramTotalGB: 8
+      rawCH: {
+        brands: [
+          { brand: "Brave", version: "159" },
+          { brand: "Not/A)Brand", version: "8" },
+          { brand: "Chromium", version: "159" }
+        ],
+        mobile: true, platform: "Android", platformVersion: "12.0.0"
+      },
+      cameraState: [],
+      serviceUrl: "https://onlineaccount.bok-sd.com:20443",
+      currentCameraInfo: {},
+      rawUA: navigator.userAgent,
+      ramTotalGB: 8
     }
   };
 
-  const candidates = [
-    "/v2/liveness/start",
-    "/api/v2/liveness/start",
-    "/v2/liveness/session",
-    "/api/v2/liveness/session",
-    "/liveness-check/",
-  ];
+  const startRes = await apiFetch("/v2/liveness/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(startPayload)
+  });
+  showMsg("msg4", `start (HTTP ${startRes.status}): ${JSON.stringify(startRes.data).slice(0, 500)}`, true, true);
 
-  let tid = "";
-  let tried = [];
-
-  for (const path of candidates) {
-    try {
-      const res = await apiFetch(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(startPayload)
-      });
-      const raw = JSON.stringify(res.data).slice(0, 500);
-      tried.push(`${path} → HTTP ${res.status}: ${raw}`);
-      showMsg("msg4", `tries:\n${tried.join("\n")}`, true, true);
-
-      const d = res.data || {};
-      tid = d.transactionId || d.transaction_id
-         || d.data?.transactionId || d.response?.transactionId
-         || d.result?.transactionId || d.ResultMessage?.transactionId
-         || d.transaction?.id || "";
-      if (tid) {
-        showMsg("msg4", `نجح ${path} — tid=${tid}`, true, true);
-        break;
-      }
-    } catch (e) {
-      tried.push(`${path} → ERR: ${e.message}`);
-    }
-  }
-
-  if (!tid) {
-    throw new Error("no transactionId — الردود:\n" + tried.join("\n"));
-  }
+  const sd = startRes.data || {};
+  const tid = sd.transactionId || sd.transaction_id
+           || sd.data?.transactionId || sd.response?.transactionId
+           || sd.result?.transactionId || sd.ResultMessage?.transactionId || "";
+  if (!tid) throw new Error("no transactionId in start response");
   state.transactionId = tid;
 
   showMsg("msg4", `2/3 إرسال الفيديو — tid=${tid}`, true, true);
@@ -744,13 +724,13 @@ async function runLiveness(b64video) {
   });
   showMsg("msg4", `video (HTTP ${vidRes.status}): ${JSON.stringify(vidRes.data).slice(0, 400)}`, true, true);
 
-  showMsg("msg4", `3/3 التحقق النهائي — tid=${tid}`, true, true);
+  showMsg("msg4", `3/3 التحقق النهائي (api/v2/liveness) — tid=${tid}`, true, true);
   const finRes = await apiFetch(`/v2/liveness?sig=&transactionId=${encodeURIComponent(tid)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ transactionId: tid })
   });
-  showMsg("msg4", `liveness final (HTTP ${finRes.status}): ${JSON.stringify(finRes.data).slice(0, 400)}`, true, true);
+  showMsg("msg4", `liveness (HTTP ${finRes.status}): ${JSON.stringify(finRes.data).slice(0, 500)}`, true, true);
   return { tid, fin: finRes };
 }
 
@@ -809,7 +789,9 @@ captureBtn.addEventListener("click", async () => {
         const lvData = fin.data || {};
         const lvStatus = lvData.status ?? lvData.Status ?? lvData.result?.status ?? "";
         const lvOk = ["00", "0", "success", "true", "completed"].includes(String(lvStatus).toLowerCase())
-                  || lvData.success === true;
+                  || lvData.success === true
+                  || lvData.liveness === "passed"
+                  || lvData.result === "passed";
 
         if (!lvOk) {
           setTimeout(() => {
