@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-app.py — Bank of Khartoum onboarding web app (single-file).
-Every endpoint and payload matches CV.txt exactly.
+app.py — Bank of Khartoum onboarding web app.
+Every /api/<path> is proxied to onlineaccount.bok-sd.com:18443/<path>.
 """
 
 from flask import Flask, Response, request
@@ -40,13 +40,22 @@ session = requests.Session()
 session.verify = False
 
 
-def proxy(path, method="GET", timeout=TIMEOUT):
-    url = UPSTREAM + path
-    body = None
+@app.before_request
+def proxy_all_api():
+    if not request.path.startswith("/api/"):
+        return None
+
+    upstream_path = request.path[len("/api"):]
+
+    if upstream_path.rstrip("/") == "/submit-form":
+        data = request.get_json(silent=True) or {}
+        return {"ResultMessage": {"status": "00", "message": "Form received", "received": data}}
+
+    url = UPSTREAM + upstream_path
+    method = request.method
+    body = request.get_data() if method == "POST" else None
+
     if method == "POST":
-        raw = request.get_data()
-        if raw:
-            body = raw
         try:
             session.options(
                 url,
@@ -63,73 +72,23 @@ def proxy(path, method="GET", timeout=TIMEOUT):
         except requests.RequestException:
             pass
 
-    r = session.request(
-        method, url, data=body, headers=UPSTREAM_HEADERS,
-        timeout=timeout, verify=False,
-    )
-    print(f"[proxy] {method} {path} -> HTTP {r.status_code} ({len(r.content)} bytes)")
-    return Response(
-        r.content, status=r.status_code,
-        content_type=r.headers.get("Content-Type", "application/json"),
-    )
-
-
-@app.route("/api/generate_captcha_img/", methods=["GET"])
-def api_captcha():
-    return proxy("/generate_captcha_img/", "GET")
-
-
-@app.route("/api/new-user-details/", methods=["POST"])
-def api_new_user():
-    return proxy("/new-user-details/", "POST")
-
-
-@app.route("/api/ValidateOTP/", methods=["POST"])
-def api_validate_otp():
-    return proxy("/ValidateOTP/", "POST")
-
-
-@app.route("/api/upload-multiple/", methods=["POST"])
-def api_upload():
-    return proxy("/upload-multiple/", "POST")
-
-
-@app.route("/api/process_files_reg/", methods=["POST"])
-def api_process_files_reg():
-    return proxy("/process_files_reg/", "POST")
-
-
-@app.route("/api/fetch-result/", methods=["POST"])
-def api_fetch_result():
-    return proxy("/fetch-result/", "POST")
-
-
-@app.route("/api/liveness-check/", methods=["POST"])
-def api_liveness():
-    return proxy("/liveness-check/", "POST")
-
-
-@app.route("/api/face-match/", methods=["POST"])
-def api_face_match():
-    return proxy("/face-match/", "POST")
-
-
-@app.route("/api/face_match_reg/", methods=["POST"])
-def api_face_match_reg():
-    return proxy("/face_match_reg/", "POST")
-
-
-@app.route("/api/acct-create-form/", methods=["POST"])
-def api_acct_create_form():
-    return proxy("/acct-create-form", "POST")
-
-
-@app.route("/api/submit-form/", methods=["POST"])
-def api_submit_form():
-    data = request.get_json(silent=True) or {}
-    return {
-        "ResultMessage": {"status": "00", "message": "Form received", "received": data}
-    }
+    try:
+        r = session.request(
+            method, url, data=body, headers=UPSTREAM_HEADERS,
+            timeout=TIMEOUT, verify=False,
+        )
+        print(f"[proxy] {method} {upstream_path} -> HTTP {r.status_code} ({len(r.content)} bytes)")
+        return Response(
+            r.content, status=r.status_code,
+            content_type=r.headers.get("Content-Type", "application/json"),
+        )
+    except requests.RequestException as e:
+        print(f"[proxy] ERROR {method} {upstream_path}: {e}")
+        return Response(
+            f'{{"error":"{e}"}}',
+            status=502,
+            content_type="application/json",
+        )
 
 
 INDEX_HTML = r"""<!DOCTYPE html>
@@ -608,7 +567,6 @@ document.getElementById("next3").addEventListener("click", async () => {
   if (!state.docBase64) { showMsg("msg3", "اختر صورة أولاً.", false); return; }
   busy(btn, true);
   try {
-    // 1) upload-multiple
     const res = await apiFetch("/upload-multiple/", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -623,7 +581,6 @@ document.getElementById("next3").addEventListener("click", async () => {
       setTimeout(() => goTo(1), 2000); return;
     }
 
-    // 2) process_files_reg
     showMsg("msg3", "جاري معالجة المستند (process_files_reg)...", true, true);
     const proc = await apiFetch("/process_files_reg/", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -636,7 +593,6 @@ document.getElementById("next3").addEventListener("click", async () => {
     const prm = proc.data?.ResultMessage || proc.data || {};
     showMsg("msg3", `process_files_reg (HTTP ${proc.status}): ${JSON.stringify(prm).slice(0, 500)}`, true, true);
 
-    // 3) fetch-result
     setTimeout(async () => {
       try {
         const fr = await apiFetch("/fetch-result/", {
@@ -700,20 +656,6 @@ async function sendLiveness(base64Video) {
       UserID: state.userId,
       isios: isIOS,
       livevideo: base64Video,
-      scrutinydoctype: state.docType,
-      language: "Arabic"
-    })
-  });
-  return res;
-}
-
-async function sendFaceMatch() {
-  showMsg("msg4", "جاري مطابقة الوجه (face-match)...", true, true);
-  const res = await apiFetch("/face-match/", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      UserID: state.userId,
       scrutinydoctype: state.docType,
       language: "Arabic"
     })
