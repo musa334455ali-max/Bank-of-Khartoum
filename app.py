@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
-
-Serves the frontend and proxies all requests to onlineaccount.bok-sd.com.
-Run:
-    pip install flask requests
-    python app.py
-Then open:
-    http://localhost:5000
+Document + face verification via Regula (document-reader / face-liveness SDKs).
+Endpoints proxied:
+  /generate_captcha_img/   /new-user-details/   /ValidateOTP/
+  /upload-multiple/
+  /liveness-check/         /face_match_reg/      /face-match/
+  /acct-create-form
 """
 
-import json
 from flask import Flask, Response, request
 import requests
 import urllib3
@@ -19,7 +17,7 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 UPSTREAM = "https://onlineaccount.bok-sd.com:18443"
 ORIGIN = "https://onlineaccount.bok-sd.com"
-TIMEOUT = 60
+TIMEOUT = 120
 
 UPSTREAM_HEADERS = {
     "User-Agent": (
@@ -45,7 +43,7 @@ session = requests.Session()
 session.verify = False
 
 
-def proxy(path, method="GET"):
+def proxy(path, method="GET", timeout=TIMEOUT):
     url = UPSTREAM + path
     body = None
     if method == "POST":
@@ -64,7 +62,7 @@ def proxy(path, method="GET"):
                     "Origin": ORIGIN,
                     "Referer": ORIGIN + "/",
                 },
-                timeout=TIMEOUT,
+                timeout=30,
                 verify=False,
             )
         except requests.RequestException:
@@ -75,7 +73,7 @@ def proxy(path, method="GET"):
         url,
         data=body,
         headers=UPSTREAM_HEADERS,
-        timeout=TIMEOUT,
+        timeout=timeout,
         verify=False,
     )
     return Response(
@@ -103,6 +101,26 @@ def api_validate_otp():
 @app.route("/api/upload-multiple/", methods=["POST"])
 def api_upload():
     return proxy("/upload-multiple/", "POST")
+
+
+@app.route("/api/liveness-check/", methods=["POST"])
+def api_liveness():
+    return proxy("/liveness-check/", "POST")
+
+
+@app.route("/api/face_match_reg/", methods=["POST"])
+def api_face_match_reg():
+    return proxy("/face_match_reg/", "POST")
+
+
+@app.route("/api/face-match/", methods=["POST"])
+def api_face_match():
+    return proxy("/face-match/", "POST")
+
+
+@app.route("/api/acct-create-form", methods=["POST"])
+def api_acct_create_form():
+    return proxy("/acct-create-form", "POST")
 
 
 @app.route("/api/submit-form/", methods=["POST"])
@@ -336,7 +354,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .video-placeholder {
     color: #666; font-size: 13px; text-align: center; padding: 20px;
   }
-  .record-btn {
+  .capture-btn {
     display: block; margin: 16px auto 0;
     width: 64px; height: 64px;
     border-radius: 50%;
@@ -345,7 +363,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     cursor: pointer;
     box-shadow: 0 2px 8px rgba(0,0,0,.25);
   }
-  .record-btn:active { transform: scale(.95); }
+  .capture-btn:active { transform: scale(.95); }
 
   footer {
     background: var(--gold);
@@ -365,6 +383,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
   .status-ok { background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
   .status-err { background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+  .status-info { background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; }
   .spinner {
     display: inline-block; width: 14px; height: 14px;
     border: 2px solid rgba(255,255,255,.4);
@@ -521,7 +540,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <button class="btn btn-secondary" id="back4">خطوة سابقة</button>
       <button class="btn btn-primary" id="startCamera">لبدء</button>
     </div>
-    <button class="record-btn hidden" id="recordBtn" title="تسجيل"></button>
+    <button class="capture-btn hidden" id="captureBtn" title="تسجيل 3 ثوان"></button>
     <div class="status-msg hidden" id="msg4"></div>
   </section>
 
@@ -565,6 +584,8 @@ const state = {
   captchaToken: null,
   otp: "",
   docBase64: null,
+  docType: "SudanPassport",
+  videoBase64: null,
 };
 
 const fatca = [
@@ -608,10 +629,10 @@ function goTo(n) {
   window.scrollTo({top: 0, behavior: "smooth"});
 }
 
-function showMsg(id, text, ok = true) {
+function showMsg(id, text, ok = true, info = false) {
   const el = document.getElementById(id);
   el.textContent = text;
-  el.className = "status-msg " + (ok ? "status-ok" : "status-err");
+  el.className = "status-msg " + (ok ? (info ? "status-info" : "status-ok") : "status-err");
   el.classList.remove("hidden");
 }
 function hideMsg(id) { document.getElementById(id).classList.add("hidden"); }
@@ -798,14 +819,13 @@ document.getElementById("next3").addEventListener("click", async () => {
       body: JSON.stringify({
         UserID: state.userId,
         language: "Arabic",
-        data: { SudanPassport: state.docBase64 }
+        data: { [state.docType]: state.docBase64 }
       })
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
 
     const rm = res.data?.ResultMessage || {};
     if (rm.status !== "00") {
-      // server rejected — back to step 1
       showMsg("msg3", (rm.message || "المستند مرفوض") + " — العودة للخطوة الأولى", false);
       setTimeout(() => goTo(1), 2000);
       return;
@@ -822,8 +842,11 @@ document.getElementById("back3").addEventListener("click", () => goTo(2));
 const video = document.getElementById("selfieVideo");
 const placeholder = document.getElementById("videoPlaceholder");
 const startBtn = document.getElementById("startCamera");
-const recordBtn = document.getElementById("recordBtn");
+const captureBtn = document.getElementById("captureBtn");
 let stream = null;
+let recorder = null;
+let chunks = [];
+let recording = false;
 
 startBtn.addEventListener("click", async () => {
   try {
@@ -834,20 +857,115 @@ startBtn.addEventListener("click", async () => {
     video.classList.remove("hidden");
     placeholder.classList.add("hidden");
     startBtn.classList.add("hidden");
-    recordBtn.classList.remove("hidden");
+    captureBtn.classList.remove("hidden");
     hideMsg("msg4");
   } catch (err) {
     showMsg("msg4", "تعذر فتح الكاميرا: " + err.message, false);
   }
 });
 
-recordBtn.addEventListener("click", () => {
-  recordBtn.style.background = "#999";
-  setTimeout(() => {
-    recordBtn.style.background = "#e53935";
-    if (stream) stream.getTracks().forEach(t => t.stop());
-    goTo(5);
-  }, 2000);
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result.split(",")[1]);
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+
+async function sendLiveness(base64Video) {
+  showMsg("msg4", "جاري إرسال الفيديو للسيرفر (فحص الحيوية)...", true, true);
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+  const res = await apiFetch("/liveness-check/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      UserID: state.userId,
+      isios: isIOS,
+      livevideo: base64Video,
+      scrutinydoctype: state.docType,
+      language: "Arabic"
+    })
+  });
+  return res;
+}
+
+async function sendFaceMatchReg() {
+  showMsg("msg4", "فحص الحيوية نجح، جاري مطابقة الوجه (face_match_reg)...", true, true);
+  const res = await apiFetch("/face_match_reg/", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      UserID: state.userId,
+      language: "Arabic"
+    })
+  });
+  return res;
+}
+
+captureBtn.addEventListener("click", async () => {
+  if (recording) return;
+  recording = true;
+  captureBtn.style.background = "#999";
+  hideMsg("msg4");
+
+  try {
+    const mime = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
+      ? "video/webm;codecs=vp9"
+      : (MediaRecorder.isTypeSupported("video/webm") ? "video/webm" : "video/mp4");
+    recorder = new MediaRecorder(stream, { mimeType: mime });
+    chunks = [];
+    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    recorder.onstop = async () => {
+      if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+      video.classList.add("hidden");
+      captureBtn.classList.add("hidden");
+      recording = false;
+      captureBtn.style.background = "#e53935";
+
+      const blob = new Blob(chunks, { type: mime });
+      const b64 = await blobToBase64(blob);
+      state.videoBase64 = b64;
+
+      try {
+        // 1) liveness-check
+        const lv = await sendLiveness(b64);
+        const lrm = lv.data?.ResultMessage || lv.data || {};
+        const lstatus = lrm.status || lrm.Status || "";
+        const lmessage = lrm.message || lrm.Message || "";
+        const livenessOk = String(lstatus) === "00";
+
+        if (!livenessOk) {
+          showMsg("msg4", `رفض فحص الحيوية (status=${lstatus}): ${lmessage}`, false);
+          return;
+        }
+
+        // 2) face_match_reg
+        const fm = await sendFaceMatchReg();
+        const frm = fm.data?.ResultMessage || fm.data || {};
+        const fvconfidence = frm.fvconfidence ?? frm.fvConfidence ?? "";
+        const fvstatus = frm.fvstatus ?? frm.fvStatus ?? frm.status ?? "";
+        const fmessage = frm.message || frm.Message || "";
+
+        if (String(fvstatus) === "00" || String(fvstatus).toLowerCase() === "success") {
+          showMsg("msg4", `نجحت المطابقة (confidence=${fvconfidence}). الانتقال للاستمارة...`, true);
+          setTimeout(() => goTo(5), 1500);
+        } else {
+          showMsg("msg4", `فشل مطابقة الوجه (status=${fvstatus}, confidence=${fvconfidence}): ${fmessage}`, false);
+        }
+      } catch (err) {
+        showMsg("msg4", "فشل الإرسال: " + err.message, false);
+      }
+    };
+
+    recorder.start();
+    setTimeout(() => { if (recorder && recorder.state !== "inactive") recorder.stop(); }, 3000);
+
+  } catch (err) {
+    showMsg("msg4", "تعذر بدء التسجيل: " + err.message, false);
+    recording = false;
+    captureBtn.style.background = "#e53935";
+  }
 });
 
 document.getElementById("back4").addEventListener("click", () => {
