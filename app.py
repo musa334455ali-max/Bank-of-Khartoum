@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-app.py — Bank of Khartoum onboarding web app.
-Every /api/<path> is proxied to onlineaccount.bok-sd.com:18443/<path>.
+app.py — Bank of Khartoum onboarding web app (single-file).
+All /api/<path> forwarded to onlineaccount.bok-sd.com:18443/<path>.
 """
 
 from flask import Flask, Response, request
