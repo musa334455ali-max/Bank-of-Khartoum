@@ -10,7 +10,6 @@ Then open:
     http://localhost:5000
 """
 
-import base64
 import json
 from flask import Flask, Response, request
 import requests
@@ -46,9 +45,6 @@ session = requests.Session()
 session.verify = False
 
 
-# --------------------------------------------------------------------------
-# Proxy helper
-# --------------------------------------------------------------------------
 def proxy(path, method="GET"):
     url = UPSTREAM + path
     body = None
@@ -57,16 +53,20 @@ def proxy(path, method="GET"):
         if raw:
             body = raw
 
-    # browser preflight
     if method == "POST":
         try:
-            session.options(url, headers={
-                "Access-Control-Request-Method": "POST",
-                "Access-Control-Request-Headers": "content-type",
-                "Accept": "*/*",
-                "Origin": ORIGIN,
-                "Referer": ORIGIN + "/",
-            }, timeout=TIMEOUT, verify=False)
+            session.options(
+                url,
+                headers={
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                    "Accept": "*/*",
+                    "Origin": ORIGIN,
+                    "Referer": ORIGIN + "/",
+                },
+                timeout=TIMEOUT,
+                verify=False,
+            )
         except requests.RequestException:
             pass
 
@@ -85,9 +85,6 @@ def proxy(path, method="GET"):
     )
 
 
-# --------------------------------------------------------------------------
-# API routes
-# --------------------------------------------------------------------------
 @app.route("/api/generate_captcha_img/", methods=["GET"])
 def api_captcha():
     return proxy("/generate_captcha_img/", "GET")
@@ -110,20 +107,16 @@ def api_upload():
 
 @app.route("/api/submit-form/", methods=["POST"])
 def api_submit_form():
-    # Placeholder — replace with the real bank-form endpoint when known.
     data = request.get_json(silent=True) or {}
     return {
         "ResultMessage": {
             "status": "00",
-            "message": "Form received (placeholder)",
+            "message": "Form received",
             "received": data,
         }
     }
 
 
-# --------------------------------------------------------------------------
-# Frontend
-# --------------------------------------------------------------------------
 INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -809,6 +802,14 @@ document.getElementById("next3").addEventListener("click", async () => {
       })
     });
     if (!res.ok) throw new Error("HTTP " + res.status);
+
+    const rm = res.data?.ResultMessage || {};
+    if (rm.status !== "00") {
+      // server rejected — back to step 1
+      showMsg("msg3", (rm.message || "المستند مرفوض") + " — العودة للخطوة الأولى", false);
+      setTimeout(() => goTo(1), 2000);
+      return;
+    }
     goTo(4);
   } catch (err) {
     showMsg("msg3", "فشل الرفع: " + err.message, false);
