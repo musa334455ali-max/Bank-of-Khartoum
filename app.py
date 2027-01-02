@@ -1,15 +1,6 @@
 #!/usr/bin/env python3
 """
 app.py — Bank of Khartoum onboarding web app (single-file).
-
-Flow:
-  1. phone + email -> captcha JWT -> new-user-details -> UserId
-  2. OTP -> ValidateOTP
-  3. passport -> upload-multiple -> process_files_reg -> fetch-result
-  4. liveness on :20443 (start -> video -> wait -> liveness final)
-     -> face_match_reg on :18443 (with sessionId)
-     -> fetch-result on :18443
-  5. bank form -> create-customer-account on :18443
 """
 
 from flask import Flask, Response, request
@@ -702,7 +693,7 @@ function blobToBase64(blob) {
 }
 
 async function runLiveness(b64video) {
-  showMsg("msg4", "1/4 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
+  showMsg("msg4", "1/3 بدء جلسة الحيوية (api/v2/liveness/start)...", true, true);
   const startPayload = {
     type: 1, tag: "", tenant: null, env: null,
     metadata: {
@@ -745,7 +736,7 @@ async function runLiveness(b64video) {
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
 
-  showMsg("msg4", `2/4 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
+  showMsg("msg4", `2/3 إرسال الفيديو — tid=${tid} (${bytes.length} bytes)`, true, true);
   const vidRes = await apiFetch(`/v2/liveness/video?transactionId=${encodeURIComponent(tid)}&tag=liveness_default`, {
     method: "POST",
     headers: { "Content-Type": "application/octet-stream" },
@@ -758,11 +749,10 @@ async function runLiveness(b64video) {
            || vd.result?.sig || vd.ResultMessage?.sig || "";
   state.sig = sig;
 
-  // انتظار معالجة الفيديو
   showMsg("msg4", "انتظار 3 ثوانٍ لمعالجة الفيديو...", true, true);
   await new Promise(r => setTimeout(r, 3000));
 
-  showMsg("msg4", `3/4 التحقق النهائي (api/v2/liveness) — tid=${tid} sig=${sig.slice(0,20)}...`, true, true);
+  showMsg("msg4", `3/3 التحقق النهائي (api/v2/liveness) — tid=${tid} sig=${sig.slice(0,20)}...`, true, true);
   const finRes = await apiFetch(`/v2/liveness?sig=${encodeURIComponent(sig)}&transactionId=${encodeURIComponent(tid)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -770,23 +760,17 @@ async function runLiveness(b64video) {
   });
   showMsg("msg4", `liveness (HTTP ${finRes.status}): ${JSON.stringify(finRes.data).slice(0, 500)}`, true, true);
 
-  // جلب النتيجة النهائية
-  await new Promise(r => setTimeout(r, 2000));
-  showMsg("msg4", `4/4 جلب النتيجة النهائية — tid=${tid}`, true, true);
-  let finalRes = null;
-  try {
-    finalRes = await apiFetch(`/v2/liveness?transactionId=${encodeURIComponent(tid)}`, { method: "GET" });
-    showMsg("msg4", `final (HTTP ${finalRes.status}): ${JSON.stringify(finalRes.data).slice(0, 500)}`, true, true);
-  } catch (e) {
-    showMsg("msg4", "GET final فشل: " + e.message, true, true);
-  }
-
-  const lv = (finalRes?.data) || (finRes.data) || {};
+  const lv = finRes.data || {};
+  const lvCode = lv.code ?? lv.Code ?? "";
+  const lvStatus = lv.status ?? lv.Status ?? "";
   const lvSession = lv.sessionId ?? lv.session_id ?? "";
   if (lvSession) state.sessionId = lvSession;
-  state.livenessStatus = lv.status ?? lv.livenessStatus ?? lv.result ?? "";
+  state.livenessStatus = lvStatus;
 
-  return { tid, sig, sessionId: lvSession, livenessStatus: state.livenessStatus };
+  const livenessOk = String(lvCode) === "0" && String(lvStatus) === "0";
+  showMsg("msg4", `liveness: code=${lvCode} status=${lvStatus} sessionId=${lvSession} → ${livenessOk ? "PASSED ✅" : "FAILED ❌"}`, true, true);
+
+  return { tid, sig, sessionId: lvSession, livenessStatus: lvStatus, livenessCode: lvCode, livenessOk };
 }
 
 async function sendFaceMatchReg(transactionId, sessionId) {
@@ -841,12 +825,15 @@ captureBtn.addEventListener("click", async () => {
 
       try {
         const lv = await runLiveness(b64);
-        const tid = lv.tid || "";
-        const sessionId = lv.sessionId || "";
 
-        showMsg("msg4", `liveness status=${lv.livenessStatus} — الانتقال إلى face_match_reg`, true, true);
+        if (!lv.livenessOk) {
+          showMsg("msg4", `liveness لم يجتز (code=${lv.livenessCode}, status=${lv.livenessStatus}) — لن نُرسل face_match_reg`, false);
+          return;
+        }
 
-        const fmReg = await sendFaceMatchReg(tid, sessionId);
+        showMsg("msg4", "liveness اجتاز ✅ — إرسال face_match_reg...", true, true);
+
+        const fmReg = await sendFaceMatchReg(lv.tid, lv.sessionId);
         const rawFmReg = JSON.stringify(fmReg.data, null, 2);
         showMsg("msg4", `face_match_reg raw (HTTP ${fmReg.status}): ${rawFmReg}`, true, true);
 
@@ -858,15 +845,18 @@ captureBtn.addEventListener("click", async () => {
                            ?? frm.result?.fvconfidence ?? frm.result?.confidence
                            ?? fd.result?.fvconfidence ?? fd.result?.confidence
                            ?? "";
+        const fvstatusBool = frm.fvstatus ?? frm.result?.fvstatus ?? fd.fvstatus ?? false;
         const fmessage = frm.message ?? frm.Message ?? fd.message ?? "";
 
-        if (rmStatus !== "00") {
+        if (rmStatus !== "00" || fvstatusBool !== true) {
           showMsg("msg4",
-            `فشل face_match_reg\nResultMessage.status=${rmStatus}\nconfidence=${fvconfidence}\nmessage=${fmessage}\n\nraw:\n${rawFmReg.slice(0, 900)}`,
+            `فشل face_match_reg\nResultMessage.status=${rmStatus}\nfvstatus=${fvstatusBool}\nconfidence=${fvconfidence}\nmessage=${fmessage}\n\nraw:\n${rawFmReg.slice(0, 900)}`,
             false
           );
           return;
         }
+
+        showMsg("msg4", `face_match_reg نجح ✅ — fvstatus=${fvstatusBool}, confidence=${fvconfidence}`, true);
 
         const fr = await sendFetchResult();
         const rawFr = JSON.stringify(fr.data, null, 2);
